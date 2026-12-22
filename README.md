@@ -13,15 +13,21 @@
 
 > 本工具只尝试点击应用官方提供的“跳过”控件，不拦截网络广告，不伪造广告曝光或点击，不绕过倒计时、登录、付费或任何验证。无法确认时安全失败，不点击。
 
-## 下载 APK（Debug 构建）
+## 下载 APK（v0.2.0）
 
 - 发布页：[GitHub Releases — Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper/releases/latest)
 - 源码仓库：[https://github.com/Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper)
-- 当前产物：`SplashSkipper-v0.1.0-debug.apk`（Debug 签名，仅用于测试与验证；正式分发前请自行配置 Release 签名）
-- 安装：`adb install -r SplashSkipper-v0.1.0-debug.apk`，或传到手机用文件管理器安装
+- 下载：`SplashSkipper-v0.2.0.apk` —— **Release 优化构建**（R8 混淆/压缩 + 资源压缩 + 基线 Profile，约 2.9 MB，滑动与启动明显更流畅；使用本机调试证书签名，可直接侧载安装/覆盖升级 v0.1.0；正式分发前请自行配置正式签名）
+- 测试用 Debug 包（约 28 MB，包含仅 Debug 可见的“模拟开屏广告”测试页与测试规则）不随 v0.2.0 Release 上传，需要时在本地执行 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
+- 安装：`adb install -r SplashSkipper-v0.2.0.apk`，或传到手机用文件管理器安装
 - 首次使用请先在应用内阅读披露并手动开启无障碍服务（Android 13+ 侧载需先“允许受限设置”），并**先用“仅识别（预览）”验证**再开启自动点击。
 
-> 说明：GitHub Release 中的 APK 由 `app/build/outputs/apk/debug/app-debug.apk` 重命名得到，内容一致；SHA-256 校验值随 Release 一起提供。
+> 说明：GitHub Release 中的 APK 由 `app/build/outputs/apk/release/app-release.apk` 重命名得到，内容一致；SHA-256 校验值随 Release 一起提供。
+
+### v0.2.0 更新内容
+
+- **界面现代化**：全新 Material 3 视觉（新配色、柔和顶部渐变、统一 20dp 圆角、扁平无阴影卡片、新排版，支持深色模式与 edge-to-edge 安全区）；重做欢迎页、披露页、开启服务页、首页、应用管理、处理记录（按日期分组 + 可折叠结果说明）、设置页（可折叠使用帮助）。
+- **流畅度优化**：应用图标改为异步加载 + LRU 缓存，不再在滚动时主线程解码 Bitmap，也不再预先为所有已安装应用加载图标；列表卡片去掉阴影；`LazyColumn` 使用稳定 key/contentType；切换底部标签保留各页滚动位置；缓存时间格式化器；Release 启用 R8 + 资源压缩 + 基线 Profile（APK 约 28 MB → 2.9 MB），大幅改善启动和滑动流畅度。
 
 ---
 
@@ -133,13 +139,17 @@ Windows 注意：
 # 构建 Debug APK
 ./gradlew :app:assembleDebug
 
+# 构建 Release 优化 APK（R8 + 资源压缩，使用本机 debug 证书签名）
+./gradlew :app:assembleRelease
+
 # 一次执行全部
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
 产物路径：
 
-- APK：`app/build/outputs/apk/debug/app-debug.apk`
+- Release 优化 APK：`app/build/outputs/apk/release/app-release.apk`
+- Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
 - Lint 报告：`app/build/reports/lint-results-debug.html` / `.txt`
 - 测试报告：`app/build/reports/tests/testDebugUnitTest/index.html`
 
@@ -149,14 +159,16 @@ Debug 构建会自动为“开屏跳过助手”自身注入与示例 `com.examp
 
 ## 4. 安装 APK
 
-1. 使用 Android Studio 或命令行构建 Debug APK；或直接安装：
+1. 使用 Android Studio 或命令行构建；或直接安装（推荐 Release 优化包）：
    ```bash
+   adb install -r app/build/outputs/apk/release/app-release.apk
+   # 或测试用 Debug 包（含模拟开屏页）
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
 2. 也可把 APK 传到手机，用文件管理器/浏览器点击安装（需要允许“安装未知应用”）。
 3. 首次启动后按应用内流程完成：欢迎页 → 阅读独立披露并勾选 → 点击“同意并去开启” → 在系统无障碍设置中手动开启服务 → 返回后选择应用。
 
-> 注意：Release 构建当前使用默认调试签名/未配置正式签名，不用于分发；如需分发请配置自己的签名 keystore。
+> 注意：Release 构建已启用 R8/资源压缩，但为便于侧载测试，`signingConfig` 仍使用本机 debug 证书（与之前 Debug 包同一证书，可直接覆盖升级）；正式分发前请在 `app/build.gradle.kts` 中配置自己的正式签名 keystore。
 
 ---
 

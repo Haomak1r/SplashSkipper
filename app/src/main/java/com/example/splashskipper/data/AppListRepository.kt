@@ -3,13 +3,23 @@ package com.example.splashskipper.data
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.drawable.Drawable
+import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import com.example.splashskipper.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * Lightweight launchable-app entry. Icons are intentionally NOT held here:
+ * loading Drawables for every installed app up front was slow and decoding them on the main
+ * thread during scrolling caused jank. Icons are fetched lazily and cached by [AppIconLoader].
+ */
 data class LaunchableApp(
     val packageName: String,
     val label: String,
-    val icon: Drawable?,
     /** True only for the debug build's built-in simulated splash screen (never a third-party app). */
     val isDebugFixture: Boolean = false
 )
@@ -32,15 +42,13 @@ class AppListRepository(private val context: Context) {
             if (map.containsKey(pkg)) continue
             val label = runCatching { ri.loadLabel(pm)?.toString() }.getOrNull()
                 ?.takeIf { it.isNotBlank() }?.take(64) ?: pkg
-            val icon = runCatching { appInfo.loadIcon(pm) }.getOrNull()
-            map[pkg] = LaunchableApp(pkg, label, icon)
+            map[pkg] = LaunchableApp(pkg, label)
         }
         if (BuildConfig.DEBUG) {
             // Debug-only entry so the developer can verify preview/click on the built-in fixture.
             map[context.packageName] = LaunchableApp(
                 packageName = context.packageName,
                 label = "模拟开屏广告（Debug 测试页）",
-                icon = null,
                 isDebugFixture = true
             )
         }
@@ -52,5 +60,33 @@ class AppListRepository(private val context: Context) {
     fun debugFixtureIntent(): Intent = Intent().apply {
         component = ComponentName(context.packageName, "com.example.splashskipper.debug.FixtureActivity")
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+}
+
+/**
+ * Asynchronous, bounded icon cache. All bitmap decoding happens on Dispatchers.IO and results are
+ * cached in an LruCache so scrolling never blocks the main thread and revisiting rows is instant.
+ */
+class AppIconLoader(context: Context) {
+    private val appContext = context.applicationContext
+    private val cache = LruCache<String, ImageBitmap>(MAX_CACHED_ICONS)
+
+    fun peek(packageName: String): ImageBitmap? = cache.get(packageName)
+
+    suspend fun load(packageName: String, sizePx: Int = ICON_SIZE_PX): ImageBitmap? {
+        cache.get(packageName)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            cache.get(packageName)?.let { return@withContext it }
+            val bitmap: Bitmap? = runCatching {
+                val drawable = appContext.packageManager.getApplicationIcon(packageName)
+                drawable.toBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            bitmap?.let { bmp -> bmp.asImageBitmap().also { cache.put(packageName, it) } }
+        }
+    }
+
+    companion object {
+        private const val MAX_CACHED_ICONS = 160
+        private const val ICON_SIZE_PX = 128
     }
 }

@@ -1,75 +1,257 @@
 package com.example.splashskipper.ui.components
 
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
+import com.example.splashskipper.data.AppIconLoader
 import com.example.splashskipper.data.LaunchableApp
 import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.SkipRecord
 import com.example.splashskipper.service.ServiceStatus
 import com.example.splashskipper.ui.UiState
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** Soft top gradient that fades into the page background. Cheap to draw, no blur or shadows. */
 @Composable
-fun SectionCard(
+fun ScreenBackground(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val top = scheme.primaryContainer.copy(alpha = if (isSystemInDarkTheme()) 0.34f else 0.62f)
+    val bottom = scheme.background
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(0f to top, 0.42f to bottom, 1f to bottom)),
+        content = content
+    )
+}
+
+@Composable
+fun ScreenHeader(
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    trailing: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        trailing()
+    }
+}
+
+/** Flat tonal card with a hairline border instead of heavy elevation shadows (smoother scrolling). */
+@Composable
+fun SectionCard(
+    title: String? = null,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    ElevatedCard(modifier = modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(contentPadding)) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(10.dp))
+            }
             content()
         }
     }
 }
 
 @Composable
+fun IconBadge(
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    contentDescription: String? = null
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(size * 0.55f)
+        )
+    }
+}
+
+@Composable
+fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(52.dp),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        )
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    }
+}
+
+@Composable
+fun SecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(52.dp),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = MaterialTheme.colorScheme.primary
+        )
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    }
+}
+
+@Composable
 fun StatusBadge(status: ServiceStatus) {
-    val runningColor = Color(0xFF2E7D32)
-    val waitingColor = Color(0xFFB26A00)
+    val dark = isSystemInDarkTheme()
+    val runningColor = if (dark) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
+    val waitingColor = if (dark) Color(0xFFFFC46B) else Color(0xFFA85B00)
     val (text, color) = when (status) {
         ServiceStatus.RUNNING -> "正在运行" to runningColor
         ServiceStatus.AUTHORIZED_NOT_RUNNING -> "已授权但未运行" to waitingColor
         ServiceStatus.NOT_AUTHORIZED -> "未授权" to MaterialTheme.colorScheme.error
     }
     Surface(color = color.copy(alpha = 0.14f), shape = RoundedCornerShape(50)) {
-        Text(
-            text = text,
-            color = color,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = text,
+                color = color,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 
@@ -89,24 +271,37 @@ fun serviceStatusDetail(uiState: UiState, status: ServiceStatus): String = when 
         }
 }
 
+/** Asynchronously loaded app icon with an instant monogram placeholder and LRU cache. */
 @Composable
-fun AppIcon(app: LaunchableApp, modifier: Modifier = Modifier) {
-    val bitmap = remember(app.packageName) {
-        app.icon?.let { d -> runCatching { d.toBitmap(96, 96).asImageBitmap() }.getOrNull() }
+fun AppIcon(
+    app: LaunchableApp,
+    iconLoader: AppIconLoader,
+    modifier: Modifier = Modifier,
+    size: Dp = 46.dp
+) {
+    val initial = remember(app.packageName, iconLoader) { iconLoader.peek(app.packageName) }
+    var bitmap by remember(app.packageName, iconLoader) { mutableStateOf(initial) }
+    LaunchedEffect(app.packageName, iconLoader) {
+        if (bitmap == null) {
+            bitmap = iconLoader.load(app.packageName)
+        }
     }
-    if (bitmap != null) {
+    val shape = RoundedCornerShape(size * 0.28f)
+    val bmp = bitmap
+    if (bmp != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = bmp,
             contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(size)
+                .clip(shape)
         )
     } else {
         Box(
             modifier = modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(size)
+                .clip(shape)
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
@@ -120,73 +315,283 @@ fun AppIcon(app: LaunchableApp, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun RecordRow(record: SkipRecord, appLabel: String) {
-    val container = when (record.result) {
-        RecordResult.CLICK_VERIFIED_GONE -> Color(0xFF2E7D32).copy(alpha = 0.16f)
-        RecordResult.CLICK_DISPATCHED, RecordResult.MATCH_ONLY -> MaterialTheme.colorScheme.secondaryContainer
-        RecordResult.CLICK_FAILED, RecordResult.SAFE_ABORT -> MaterialTheme.colorScheme.errorContainer
-        RecordResult.NO_MATCH -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(color = container, shape = RoundedCornerShape(50)) {
-                Text(
-                    text = record.result.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-            Spacer(Modifier.weight(1f))
+fun StatCard(
+    label: String,
+    value: String,
+    accent: Color,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 13.dp)) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
-                text = formatTimestamp(record.timestampMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = value,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(appLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        Text(
-            record.packageName,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        val extras = buildList {
-            record.ruleId?.let { add("规则 $it") }
-            record.candidateType?.let { add("候选 $it") }
-            record.reasonCode?.let { add("原因 $it") }
-        }
-        if (extras.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
             Text(
-                extras.joinToString(" · "),
+                text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp)
+                maxLines = 1
             )
         }
     }
-    HorizontalDivider()
 }
 
-fun formatTimestamp(timestampMs: Long): String =
-    SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestampMs))
+@Composable
+fun InfoBanner(
+    icon: ImageVector,
+    title: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        tonalElevation = 0.dp
+    ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(18.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall, color = contentColor)
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor.copy(alpha = 0.82f),
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+    }
+}
 
 @Composable
-fun RestrictedSettingsGuideCard(onOpenAppDetails: () -> Unit) {
-    if (Build.VERSION.SDK_INT < 33) return
-    SectionCard(title = "Android 13+ 侧载安装：允许受限设置") {
+fun SegmentedToggle(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 0.dp
+    ) {
+        Row(modifier = Modifier.padding(3.dp)) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                val bg = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent
+                val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(bg)
+                        .then(
+                            if (selected) {
+                                Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    RoundedCornerShape(11.dp)
+                                )
+                            } else Modifier
+                        )
+                        .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelected(index) }),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExpandableCard(
+    title: String,
+    icon: ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = 0.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconBadge(icon = icon, tint = MaterialTheme.colorScheme.primary, size = 36.dp)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (expanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun recordResultColor(result: RecordResult): Color {
+    val dark = isSystemInDarkTheme()
+    return when (result) {
+        RecordResult.CLICK_VERIFIED_GONE -> if (dark) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
+        RecordResult.CLICK_DISPATCHED, RecordResult.MATCH_ONLY -> MaterialTheme.colorScheme.primary
+        RecordResult.CLICK_FAILED, RecordResult.SAFE_ABORT -> MaterialTheme.colorScheme.error
+        RecordResult.NO_MATCH -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+@Composable
+fun RecordRow(
+    record: SkipRecord,
+    appLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val accent = recordResultColor(record.result)
+    Row(
+        modifier = modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = appLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(color = accent.copy(alpha = 0.13f), shape = RoundedCornerShape(50)) {
+                    Text(
+                        text = record.result.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                text = record.packageName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val extras = buildList {
+                record.ruleId?.let { add("规则 $it") }
+                record.candidateType?.let { add("候选 $it") }
+                record.reasonCode?.let { add("原因 $it") }
+            }
+            if (extras.isNotEmpty()) {
+                Text(
+                    text = extras.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
         Text(
-            "如果无障碍页面提示“受限设置 / 为了安全，此设置目前不可用”，或开关打开后自动弹回，请按以下步骤操作（不同品牌文字略有差异）：",
+            text = formatClock(record.timestampMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+fun RestrictedSettingsGuideCard(
+    onOpenAppDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (Build.VERSION.SDK_INT < 33) return
+    SectionCard(
+        title = "Android 13+ 侧载安装：允许受限设置",
+        modifier = modifier
+    ) {
+        Text(
+            "如果无障碍页面提示“受限设置 / 为了安全，此设置目前不可用”，或开关打开后自动弹回，请按下面步骤操作（不同品牌文字略有差异）：",
             style = MaterialTheme.typography.bodyMedium
         )
-        Spacer(Modifier.height(6.dp))
-        listOf(
-            "1. 先在系统无障碍列表里尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”。",
-            "2. 打开系统设置 → 应用 → 查看全部应用 → 找到“开屏跳过助手”。",
-            "3. 点击右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择“允许受限设置”，并按提示验证锁屏密码。",
-            "4. 返回本应用，再次前往无障碍设置开启服务。"
-        ).forEach { line ->
-            Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
+        Spacer(Modifier.height(8.dp))
+        val steps = listOf(
+            "先在系统无障碍列表里尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”。",
+            "打开系统设置 → 应用 → 查看全部应用 → 找到“开屏跳过助手”。",
+            "点击右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择“允许受限设置”，并按提示验证锁屏密码。",
+            "返回本应用，再次前往无障碍设置开启服务。"
+        )
+        steps.forEachIndexed { index, line ->
+            Row(modifier = Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+                StepNumber(index + 1)
+                Spacer(Modifier.width(10.dp))
+                Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -194,7 +599,48 @@ fun RestrictedSettingsGuideCard(onOpenAppDetails: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onOpenAppDetails) { Text("打开应用详情") }
+        Spacer(Modifier.height(10.dp))
+        SecondaryButton(
+            text = "打开应用详情",
+            onClick = onOpenAppDetails,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
+}
+
+@Composable
+fun StepNumber(number: Int) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = number.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+private val CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+fun formatClock(timestampMs: Long): String =
+    Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).format(CLOCK_FORMATTER)
+
+fun formatDateTime(timestampMs: Long): String {
+    val date = recordLocalDate(timestampMs)
+    return "${date.monthValue}月${date.dayOfMonth}日 ${formatClock(timestampMs)}"
+}
+
+fun recordLocalDate(timestampMs: Long): LocalDate =
+    Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).toLocalDate()
+
+fun formatDayLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String = when (date) {
+    today -> "今天"
+    today.minusDays(1) -> "昨天"
+    else -> "${date.monthValue}月${date.dayOfMonth}日"
 }

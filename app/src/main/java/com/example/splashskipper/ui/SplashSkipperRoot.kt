@@ -2,17 +2,23 @@ package com.example.splashskipper.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,10 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,7 +43,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.splashskipper.BuildConfig
+import com.example.splashskipper.data.AppIconLoader
 import com.example.splashskipper.di.AppContainer
+import com.example.splashskipper.ui.components.ScreenBackground
 import com.example.splashskipper.ui.screens.AppsScreen
 import com.example.splashskipper.ui.screens.DisclosureScreen
 import com.example.splashskipper.ui.screens.HomeScreen
@@ -84,8 +94,18 @@ fun SplashSkipperRoot(container: AppContainer) {
 
     val start = startRoute
     if (start == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+        ScreenBackground {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "正在准备…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
         return
     }
@@ -135,6 +155,7 @@ fun SplashSkipperRoot(container: AppContainer) {
                 uiState = uiState,
                 appListState = appListState,
                 appLabels = appLabels,
+                iconLoader = vm.iconLoader,
                 initialTab = MainTab.HOME,
                 vm = vm,
                 context = context,
@@ -148,6 +169,7 @@ fun SplashSkipperRoot(container: AppContainer) {
                 uiState = uiState,
                 appListState = appListState,
                 appLabels = appLabels,
+                iconLoader = vm.iconLoader,
                 initialTab = MainTab.APPS,
                 vm = vm,
                 context = context,
@@ -171,6 +193,7 @@ private fun MainScaffold(
     uiState: UiState,
     appListState: AppListState,
     appLabels: Map<String, String>,
+    iconLoader: AppIconLoader,
     initialTab: MainTab,
     vm: AppViewModel,
     context: Context,
@@ -178,80 +201,105 @@ private fun MainScaffold(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppDetails: () -> Unit
 ) {
-    // Save the tab as a String so rememberSaveable never has to serialize an enum.
+    // Save each tab's scroll/list state so switching tabs feels instant and keeps position.
+    val tabStateHolder = rememberSaveableStateHolder()
     var tabKey by rememberSaveable { mutableStateOf(initialTab.name) }
     val tab = remember(tabKey) { MainTab.valueOf(tabKey) }
     fun selectTab(target: MainTab) { tabKey = target.name }
+
     val openFixture: (() -> Unit)? = if (BuildConfig.DEBUG) {
         { runCatching { context.startActivity(vm.debugFixtureIntent()) } }
     } else null
 
+    val scheme = MaterialTheme.colorScheme
+    val navColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = scheme.primary,
+        selectedTextColor = scheme.primary,
+        indicatorColor = scheme.primaryContainer,
+        unselectedIconColor = scheme.onSurfaceVariant,
+        unselectedTextColor = scheme.onSurfaceVariant
+    )
+
     Scaffold(
+        containerColor = scheme.background,
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = tab == MainTab.HOME,
-                    onClick = { selectTab(MainTab.HOME) },
-                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                    label = { Text("首页") }
-                )
-                NavigationBarItem(
-                    selected = tab == MainTab.APPS,
-                    onClick = { selectTab(MainTab.APPS) },
-                    icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
-                    label = { Text("应用") }
-                )
-                NavigationBarItem(
-                    selected = tab == MainTab.RECORDS,
-                    onClick = { selectTab(MainTab.RECORDS) },
-                    icon = { Icon(Icons.Default.Info, contentDescription = null) },
-                    label = { Text("记录") }
-                )
-                NavigationBarItem(
-                    selected = tab == MainTab.SETTINGS,
-                    onClick = { selectTab(MainTab.SETTINGS) },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("设置") }
-                )
+            Column {
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                NavigationBar(
+                    containerColor = scheme.surface,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = tab == MainTab.HOME,
+                        onClick = { selectTab(MainTab.HOME) },
+                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        label = { Text("首页") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainTab.APPS,
+                        onClick = { selectTab(MainTab.APPS) },
+                        icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                        label = { Text("应用") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainTab.RECORDS,
+                        onClick = { selectTab(MainTab.RECORDS) },
+                        icon = { Icon(Icons.Default.DateRange, contentDescription = null) },
+                        label = { Text("记录") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
+                        selected = tab == MainTab.SETTINGS,
+                        onClick = { selectTab(MainTab.SETTINGS) },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("设置") },
+                        colors = navColors
+                    )
+                }
             }
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (tab) {
-                MainTab.HOME -> HomeScreen(
-                    uiState = uiState,
-                    appLabels = appLabels,
-                    onOpenDisclosure = onOpenDisclosure,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onToggleMaster = { vm.setMasterEnabled(it) },
-                    onOpenApps = { selectTab(MainTab.APPS) },
-                    onOpenRecords = { selectTab(MainTab.RECORDS) },
-                    onOpenSettings = { selectTab(MainTab.SETTINGS) }
-                )
-                MainTab.APPS -> AppsScreen(
-                    appListState = appListState,
-                    settings = uiState.settings,
-                    onRefresh = { vm.refreshAppList() },
-                    onToggleSelected = { pkg, selected -> vm.setAppSelected(pkg, selected) },
-                    onSetAutoClick = { pkg, auto -> vm.setAppAutoClick(pkg, auto) },
-                    onClearAll = { vm.clearAllSelections() },
-                    onOpenDebugFixture = openFixture
-                )
-                MainTab.RECORDS -> RecordsScreen(
-                    records = uiState.records,
-                    appLabels = appLabels,
-                    onClearRecords = { vm.clearRecords() }
-                )
-                MainTab.SETTINGS -> SettingsScreen(
-                    uiState = uiState,
-                    onOpenDisclosure = onOpenDisclosure,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onOpenAppDetails = onOpenAppDetails,
-                    onDisableService = { vm.disableAccessibilityService() },
-                    onWithdrawConsent = { vm.withdrawConsentAndDisableService() },
-                    onClearRecords = { vm.clearRecords() },
-                    onOpenDebugFixture = openFixture
-                )
+            tabStateHolder.SaveableStateProvider(tabKey) {
+                when (tab) {
+                    MainTab.HOME -> HomeScreen(
+                        uiState = uiState,
+                        appLabels = appLabels,
+                        onOpenDisclosure = onOpenDisclosure,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onToggleMaster = { vm.setMasterEnabled(it) },
+                        onOpenApps = { selectTab(MainTab.APPS) },
+                        onOpenRecords = { selectTab(MainTab.RECORDS) },
+                        onOpenSettings = { selectTab(MainTab.SETTINGS) }
+                    )
+                    MainTab.APPS -> AppsScreen(
+                        appListState = appListState,
+                        settings = uiState.settings,
+                        iconLoader = iconLoader,
+                        onRefresh = { vm.refreshAppList() },
+                        onToggleSelected = { pkg, selected -> vm.setAppSelected(pkg, selected) },
+                        onSetAutoClick = { pkg, auto -> vm.setAppAutoClick(pkg, auto) },
+                        onClearAll = { vm.clearAllSelections() },
+                        onOpenDebugFixture = openFixture
+                    )
+                    MainTab.RECORDS -> RecordsScreen(
+                        records = uiState.records,
+                        appLabels = appLabels,
+                        onClearRecords = { vm.clearRecords() }
+                    )
+                    MainTab.SETTINGS -> SettingsScreen(
+                        uiState = uiState,
+                        onOpenDisclosure = onOpenDisclosure,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onOpenAppDetails = onOpenAppDetails,
+                        onDisableService = { vm.disableAccessibilityService() },
+                        onWithdrawConsent = { vm.withdrawConsentAndDisableService() },
+                        onClearRecords = { vm.clearRecords() },
+                        onOpenDebugFixture = openFixture
+                    )
+                }
             }
         }
     }

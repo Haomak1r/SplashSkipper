@@ -2,9 +2,11 @@ package com.example.splashskipper.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.splashskipper.data.AppIconLoader
 import com.example.splashskipper.data.AppSettings
 import com.example.splashskipper.data.DISCLOSURE_VERSION
 import com.example.splashskipper.data.LaunchableApp
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Immutable
 data class UiState(
     val settingsLoaded: Boolean = false,
     val settings: AppSettings = AppSettings(),
@@ -33,6 +36,7 @@ data class UiState(
     val ruleErrorCount: Int = 0
 )
 
+@Immutable
 data class AppListState(
     val loading: Boolean = true,
     val apps: List<LaunchableApp> = emptyList()
@@ -42,6 +46,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val systemAccessibilityEnabled = MutableStateFlow(false)
     private val _appList = MutableStateFlow(AppListState())
     val appList: StateFlow<AppListState> = _appList.asStateFlow()
+
+    val iconLoader: AppIconLoader get() = container.appIconLoader
 
     private val rules = container.ruleRepository.loaded
 

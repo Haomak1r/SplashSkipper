@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.splashskipper.data.AppIconLoader
 import com.example.splashskipper.data.AppListRepository
 import com.example.splashskipper.data.RecordsRepository
 import com.example.splashskipper.data.SettingsRepository
@@ -30,6 +31,7 @@ class AppContainer(context: Context) {
     val recordsRepository = RecordsRepository(dataStore, appScope)
     val ruleRepository = RuleRepository(appContext)
     val appListRepository = AppListRepository(appContext)
+    val appIconLoader = AppIconLoader(appContext)
 
     init {
         appScope.launch(Dispatchers.IO) {
