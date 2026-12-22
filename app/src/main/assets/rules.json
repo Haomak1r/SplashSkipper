@@ -1,0 +1,97 @@
+{
+  "schemaVersion": 1,
+  "version": "1.0.0",
+  "launchWindowMs": 7000,
+  "scanThrottleMs": 150,
+  "maxScans": 45,
+  "cooldownMs": 5000,
+  "minScore": 65,
+  "allowWeakText": false,
+  "safeRegion": {
+    "left": 0.5,
+    "top": 0.0,
+    "right": 1.0,
+    "bottom": 0.3
+  },
+  "strongText": [
+    "^跳过(?:开屏|启动)?广告$",
+    "^跳过(?:开屏|启动)?广告\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
+    "^跳过\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
+    "^[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?\\s*跳过(?:广告)?$",
+    "^skip\\s+ad$",
+    "^skip\\s+ad(?:\\s+(?:[1-9]|[12][0-9]|30)\\s*s?)?$"
+  ],
+  "weakText": [
+    "^跳过$",
+    "^关闭$",
+    "^[×✕x]$"
+  ],
+  "descriptions": [
+    "^跳过(?:开屏|启动)?广告$",
+    "^跳过\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
+    "^skip\\s+ad(?:\\s+(?:[1-9]|[12][0-9]|30)\\s*s?)?$"
+  ],
+  "viewIds": [
+    "^[a-z0-9_.]+:id/[a-z0-9_]*(?:splash|ad)[a-z0-9_]*skip[a-z0-9_]*$",
+    "^[a-z0-9_.]+:id/skip(?:_btn|_button|_tv|_view|_text)?$"
+  ],
+  "negativeText": [
+    "下载",
+    "安装",
+    "打开",
+    "登录",
+    "注册",
+    "支付",
+    "购买",
+    "同意",
+    "允许",
+    "授权",
+    "领取",
+    "立即体验",
+    "退出",
+    "关闭应用",
+    "download",
+    "install",
+    "login",
+    "sign up",
+    "pay",
+    "purchase",
+    "confirm"
+  ],
+  "excludeText": [
+    "跳过引导",
+    "跳过教程",
+    "跳过设置",
+    "跳过登录",
+    "跳过注册",
+    "跳过验证",
+    "跳过绑定",
+    "跳过实名",
+    "跳过新手",
+    "下一步",
+    "开始使用",
+    "开始体验",
+    "立即体验"
+  ],
+  "apps": [
+    {
+      "packageName": "com.example.fixture",
+      "allowWeakText": true,
+      "minScore": 40,
+      "weakText": [
+        "^跳过$",
+        "^关闭$",
+        "^[×✕x]$"
+      ],
+      "descriptions": [
+        "^跳过$"
+      ],
+      "viewIds": [
+        "^com\\.example\\.fixture:id/(?:splash_skip|ad_skip_btn)$"
+      ],
+      "excludeText": [
+        "关闭广告推荐"
+      ]
+    }
+  ]
+}

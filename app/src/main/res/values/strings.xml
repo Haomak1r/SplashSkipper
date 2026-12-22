@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">开屏跳过助手</string>
+    <string name="accessibility_service_description">在你勾选的应用进入前台后的启动窗口内，读取界面按钮及位置，识别应用官方提供的“跳过”按钮并最多点击一次。仅在本机处理，不保存、不上传屏幕原文和截图；页面可疑或无法确认时不点击。</string>
+</resources>

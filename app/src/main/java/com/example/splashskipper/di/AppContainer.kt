@@ -1,0 +1,41 @@
+package com.example.splashskipper.di
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.splashskipper.data.AppListRepository
+import com.example.splashskipper.data.RecordsRepository
+import com.example.splashskipper.data.SettingsRepository
+import com.example.splashskipper.rules.RuleRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * Manual dependency container shared by the UI and the accessibility service (same process).
+ * No DI framework, no singletons holding Activities.
+ */
+class AppContainer(context: Context) {
+    private val appContext = context.applicationContext
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create {
+        appContext.preferencesDataStoreFile("splash_skipper_prefs")
+    }
+
+    val settingsRepository = SettingsRepository(dataStore, appScope)
+    val recordsRepository = RecordsRepository(dataStore, appScope)
+    val ruleRepository = RuleRepository(appContext)
+    val appListRepository = AppListRepository(appContext)
+
+    init {
+        appScope.launch(Dispatchers.IO) {
+            settingsRepository.recordRuleVersion(
+                if (ruleRepository.isFallback) "fallback:${ruleRepository.version}" else ruleRepository.version
+            )
+        }
+    }
+}
