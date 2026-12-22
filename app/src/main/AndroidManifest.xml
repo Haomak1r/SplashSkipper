@@ -8,10 +8,19 @@
         notifications, storage or any other sensitive permission.
     -->
 
+    <!--
+        Only two narrow package-visibility queries are declared: launchable apps (MAIN/LAUNCHER)
+        and the default home app (MAIN/HOME, used solely to resolve the default launcher package
+        as a "user left the app" signal; launcher content is never read).
+    -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
         </intent>
     </queries>
 
@@ -22,7 +31,7 @@
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.SplashSkipper"
         android:usesCleartextTraffic="false"
@@ -48,6 +57,22 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!--
+            Quick Settings tile. BIND_QUICK_SETTINGS_TILE is a system-held binding permission (not
+            requested from users); the tile only toggles the in-app master switch and never keeps
+            any service alive.
+        -->
+        <service
+            android:name=".service.SkipTileService"
+            android:exported="true"
+            android:label="开屏跳过助手"
+            android:icon="@drawable/ic_tile_skip"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
     </application>
 

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Small monochrome Quick Settings tile icon (24dp): double fast-forward "skip" glyph matching
+    the launcher icon foreground. Pure white so SystemUI can tint it for light/dark themes.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M4,5 L11,12 L4,19 Z" />
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M13,5 L20,12 L13,19 Z" />
+</vector>

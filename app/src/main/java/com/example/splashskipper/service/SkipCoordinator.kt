@@ -2,16 +2,15 @@ package com.example.splashskipper.service
 
 import android.os.Handler
 import android.os.HandlerThread
-import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.splashskipper.data.AppConfig
 import com.example.splashskipper.data.AppSettings
+import com.example.splashskipper.data.RecordFactory
 import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.ReasonCodes
-import com.example.splashskipper.data.SkipRecord
 import com.example.splashskipper.di.AppContainer
 import com.example.splashskipper.diagnostics.SafeLog
 import com.example.splashskipper.engine.AbortReason
@@ -20,46 +19,94 @@ import com.example.splashskipper.engine.ActionGatePolicy
 import com.example.splashskipper.engine.ActiveSession
 import com.example.splashskipper.engine.CandidateType
 import com.example.splashskipper.engine.ClickCandidate
+import com.example.splashskipper.engine.ClickFallbackPolicy
 import com.example.splashskipper.engine.ClickOutlet
+import com.example.splashskipper.engine.CoordinatorTiming
 import com.example.splashskipper.engine.EffectiveRules
 import com.example.splashskipper.engine.EndReason
 import com.example.splashskipper.engine.EngineConfig
 import com.example.splashskipper.engine.EvalOutcome
+import com.example.splashskipper.engine.ExtractionRetryState
 import com.example.splashskipper.engine.IntRect
 import com.example.splashskipper.engine.NoMatchReason
+import com.example.splashskipper.engine.PendingArmPoll
+import com.example.splashskipper.engine.PendingArmState
+import com.example.splashskipper.engine.RootRetryPolicy
 import com.example.splashskipper.engine.RuleEngine
+import com.example.splashskipper.engine.ScanBackoffPolicy
 import com.example.splashskipper.engine.ScanDenyReason
 import com.example.splashskipper.engine.ScanPermit
 import com.example.splashskipper.engine.ScreenInfo
+import com.example.splashskipper.engine.SkipToastPolicy
+import com.example.splashskipper.engine.SessionMessagePolicy
 import com.example.splashskipper.engine.SessionTracker
 import com.example.splashskipper.engine.SessionTiming
 import com.example.splashskipper.engine.TimeSource
+import com.example.splashskipper.engine.TrackerEndRecordPolicy
 import com.example.splashskipper.engine.TrackerEvent
+import com.example.splashskipper.engine.VerificationPolicy
+import com.example.splashskipper.engine.withCustomTexts
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.max
 
 /**
  * Single-threaded actor that wires the AccessibilityService to the pure SessionTracker and
- * RuleEngine. All tracker / extraction / evaluation work runs on one background HandlerThread;
- * only event intake (onAccessibilityEvent) and actual click dispatch touch the main thread.
+ * RuleEngine. All tracker / extraction / evaluation work, click execution (including the
+ * cross-process ACTION_CLICK / dispatchGesture calls) and gesture callbacks run on one background
+ * engine HandlerThread; the main thread only receives accessibility events from the system.
+ *
+ * A bounded watchdog ([clickWatchdogMs], default ~3s) guarantees the engine can never stall in
+ * `clickInFlight`: if no click outcome arrives, the watchdog clears the in-flight state, ends the
+ * session and writes one CLICK_FAILED(CLICK_RESULT_UNKNOWN) record.
  *
  * No AccessibilityNodeInfo / window / Activity is stored across scans: node references live only
  * inside one scan and are cleared as soon as the candidate is rejected, clicked, or previewed.
+ *
+ * Records always use wall-clock time (RecordFactory) and are written exactly once per session.
  */
-class SkipCoordinator(
-    private val service: SkipAccessibilityService,
+class SkipCoordinator internal constructor(
     private val container: AppContainer,
-    private val timeSource: TimeSource = TimeSource { SystemClock.uptimeMillis() }
+    private val gateway: CoordinatorGateway,
+    private val timeSource: TimeSource,
+    private val wallClock: () -> Long,
+    private val clickWatchdogMs: Long,
+    clickRunnerFactory: (Handler) -> ClickRunner,
+    feedbackNotifier: SkipFeedbackNotifier? = null
 ) {
+    constructor(
+        service: SkipAccessibilityService,
+        container: AppContainer,
+        timeSource: TimeSource = TimeSource { SystemClock.uptimeMillis() },
+        wallClock: () -> Long = System::currentTimeMillis
+    ) : this(
+        container = container,
+        gateway = AndroidCoordinatorGateway(service, container.appListRepository),
+        timeSource = timeSource,
+        wallClock = wallClock,
+        clickWatchdogMs = CoordinatorTiming.CLICK_RESULT_WATCHDOG_MS,
+        clickRunnerFactory = { handler -> ClickExecutor(service, handler) },
+        feedbackNotifier = AndroidSkipToastNotifier(service)
+    )
+
     private data class WindowEventData(val packageName: String, val className: String?)
     private data class ClickOutcomeData(
         val sessionId: Long,
         val packageName: String,
         val candidate: ClickCandidate,
-        val outcome: ClickOutcome
+        val outcome: ClickOutcome,
+        val gestureFallback: Boolean = false,
+        val clickToken: Long = 0L
     )
+    private data class InFlightClick(
+        val token: Long,
+        val sessionId: Long,
+        val packageName: String,
+        val ruleId: String?,
+        val candidateType: CandidateType?,
+        val gestureFallback: Boolean
+    )
+    private data class WatchdogData(val token: Long, val sessionId: Long)
     private data class VerificationData(
-        val sequence: Long,
+        val sessionId: Long,
         val packageName: String,
         val recordId: Long,
         val ruleId: String,
@@ -71,16 +118,30 @@ class SkipCoordinator(
         val candidateType: CandidateType,
         val bounds: IntRect
     )
+    private data class PendingGesture(
+        val sessionId: Long,
+        val packageName: String,
+        val ruleId: String,
+        val candidateType: CandidateType,
+        val bounds: IntRect
+    )
 
     private val engineThread = HandlerThread("SplashSkipEngine").apply { start() }
-    private val engineHandler: Handler
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val engineHandler: Handler = Handler(engineThread.looper) { msg ->
+        handleMessage(msg)
+        true
+    }
+    private val clickRunner: ClickRunner = clickRunnerFactory(engineHandler)
+    private val feedbackNotifier: SkipFeedbackNotifier =
+        feedbackNotifier ?: AndroidSkipToastNotifier(container.appContext)
 
     private val tracker = SessionTracker(SessionTiming(), enabled = false)
-    private val extractor = NodeExtractor()
-    private val clickExecutor = ClickExecutor(service, mainHandler)
     private val ruleEngine = RuleEngine()
     private val engineConfig = EngineConfig()
+    private val recordFactory = RecordFactory(
+        wallClock = wallClock,
+        idProvider = { container.recordsRepository.nextRecordId() }
+    )
     private val stopRequested = AtomicBoolean(false)
 
     // ---- engine-thread-only state ----
@@ -90,19 +151,19 @@ class SkipCoordinator(
     private var consentAccepted = false
     private var whitelist: Set<String> = emptySet()
     private var appConfigs: Map<String, AppConfig> = emptyMap()
+    private var skipToastEnabled: Boolean = true
     private var scanScheduled = false
     private var scanScheduledAtMs = 0L
     private var clickInFlight = false
+    private var inFlightClick: InFlightClick? = null
+    private var clickTokenSeq = 0L
     private var lastObservation: CandidateObservation? = null
-    private var verificationSeq = 0L
+    private var pendingGesture: PendingGesture? = null
+    private var launcherPackage: String? = null
+    private val pendingArm = PendingArmState()
+    private val extractionRetry = ExtractionRetryState()
+    private val scanBackoff = ScanBackoffPolicy()
     private val outcomeWritten = LinkedHashSet<Long>()
-
-    init {
-        engineHandler = Handler(engineThread.looper) { msg ->
-            handleMessage(msg)
-            true
-        }
-    }
 
     // ------------------------------------------------------------------ entry points (any thread)
 
@@ -139,6 +200,12 @@ class SkipCoordinator(
         engineHandler.obtainMessage(MSG_INTERRUPT).sendToTarget()
     }
 
+    /** Called when packages are installed/removed/changed so the dynamic filter can be refreshed. */
+    fun onPackageStateChanged() {
+        if (destroyed) return
+        engineHandler.obtainMessage(MSG_PACKAGE_CHANGED).sendToTarget()
+    }
+
     /** Stops the engine; called from the service on unbind/destroy. Idempotent. */
     fun stop() {
         if (!stopRequested.compareAndSet(false, true)) return
@@ -161,6 +228,9 @@ class SkipCoordinator(
             MSG_SCREEN_OFF -> handleScreenOff()
             MSG_INTERRUPT -> handleInterrupt()
             MSG_STOP -> stopInternal()
+            MSG_PENDING_ARM -> handlePendingArmTick()
+            MSG_PACKAGE_CHANGED -> handlePackageStateChanged()
+            MSG_CLICK_WATCHDOG -> (msg.obj as? WatchdogData)?.let { handleClickWatchdog(it) }
         }
     }
 
@@ -172,25 +242,25 @@ class SkipCoordinator(
         val wasEnabled = enabled
         consentAccepted = settings.consentAccepted
         appConfigs = settings.apps
+        skipToastEnabled = settings.skipToastEnabled
 
         if (newEnabled != wasEnabled) {
             enabled = newEnabled
             if (!newEnabled) {
+                pendingArm.clear()
+                engineHandler.removeMessages(MSG_PENDING_ARM)
                 cancelScan()
-                cancelVerify()
-                engineHandler.removeMessages(MSG_TIMEOUT)
                 tracker.updateWhitelist(newWhitelist, now)?.let { handleTrackerEnded(it, now) }
                 tracker.setEnabled(false, now)?.let { handleTrackerEnded(it, now) }
                 whitelist = newWhitelist
-                lastObservation = null
+                if (tracker.activeSession() == null) lastObservation = null
                 SafeLog.d("SkipCoordinator", "engine disabled")
             } else {
                 whitelist = newWhitelist
                 tracker.updateWhitelist(newWhitelist, now)?.let { handleTrackerEnded(it, now) }
                 tracker.setEnabled(true, now)
                 // Do not arm for an app that is already in the foreground when the engine starts.
-                val currentRootPkg = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
-                tracker.primeForeground(currentRootPkg)
+                tracker.primeForeground(gateway.rootPackageName)
                 SafeLog.d("SkipCoordinator", "engine enabled")
             }
         }
@@ -205,30 +275,106 @@ class SkipCoordinator(
     }
 
     private fun applyServiceInfo() {
+        // Re-resolve the default launcher on every apply (settings change / package change) so a
+        // changed default launcher is picked up. The launcher is only a "user left the app" signal.
+        launcherPackage = runCatching { gateway.defaultLauncherPackage() }.getOrNull()
         val packages: Array<String> =
             if (enabled && consentAccepted && whitelist.isNotEmpty()) {
-                whitelist.toTypedArray()
+                val set = LinkedHashSet<String>(whitelist)
+                launcherPackage?.let { set.add(it) }
+                set.toTypedArray()
             } else {
-                arrayOf("${service.packageName}.__no_target__")
+                arrayOf("${gateway.servicePackageName}.__no_target__")
             }
-        service.updateEventPackages(packages)
+        val applied = gateway.updateEventPackages(packages)
+        ServiceRuntime.setFilterApplyFailed(!applied)
+    }
+
+    private fun handlePackageStateChanged() {
+        if (destroyed) return
+        applyServiceInfo()
     }
 
     private fun handleWindowEvent(data: WindowEventData) {
         if (!enabled || !consentAccepted) return
-        if (data.packageName !in whitelist) return // event entry re-check, even with packageNames set
         val now = timeSource.nowMs()
-        val root = runCatching { service.rootInActiveWindow }.getOrNull()
-        val rootPkg = root?.packageName?.toString()
-        if (rootPkg != data.packageName) return // rootInActiveWindow must belong to the target package
+        if (data.packageName == launcherPackage) {
+            // Default launcher became foreground: the user left the app. Use it ONLY as a leave
+            // signal; never read rootInActiveWindow, extract nodes, match rules or write records.
+            pendingArm.clear()
+            engineHandler.removeMessages(MSG_PENDING_ARM)
+            tracker.onLeftForeground(now)?.let { handleTrackerEnded(it, now) }
+            return
+        }
+        if (data.packageName !in whitelist) return // event entry re-check, even with packageNames set
+        val rootPkg = gateway.rootPackageName
+        if (rootPkg != data.packageName) {
+            // Cold-start race: the window event can arrive before rootInActiveWindow has switched.
+            // Re-check the root package every 100ms for at most 600ms; expire silently otherwise.
+            if (pendingArm.current?.packageName != data.packageName) {
+                pendingArm.begin(data.packageName, data.className, now)
+                engineHandler.removeMessages(MSG_PENDING_ARM)
+                engineHandler.sendMessageDelayed(
+                    engineHandler.obtainMessage(MSG_PENDING_ARM),
+                    CoordinatorTiming.ARM_RETRY_INTERVAL_MS
+                )
+            }
+            return
+        }
+        pendingArm.clear()
+        engineHandler.removeMessages(MSG_PENDING_ARM)
         val rules = container.ruleRepository.loaded.compiled.forPackage(data.packageName)
-        val event = tracker.onWindowStateChanged(
-            packageName = data.packageName,
-            activityClass = data.className,
-            rootPackageName = rootPkg,
-            now = now,
-            timing = rules.timing()
+        dispatchTrackerEvent(
+            tracker.onWindowStateChanged(
+                packageName = data.packageName,
+                activityClass = data.className,
+                rootPackageName = rootPkg,
+                now = now,
+                timing = rules.timing()
+            ),
+            now
         )
+    }
+
+    private fun handlePendingArmTick() {
+        if (destroyed) return
+        if (!enabled || !consentAccepted) {
+            pendingArm.clear()
+            return
+        }
+        val now = timeSource.nowMs()
+        val rootPkg = gateway.rootPackageName
+        when (val poll = pendingArm.poll(rootPkg, now)) {
+            PendingArmPoll.None -> Unit
+            is PendingArmPoll.Waiting -> {
+                engineHandler.removeMessages(MSG_PENDING_ARM)
+                engineHandler.sendMessageDelayed(
+                    engineHandler.obtainMessage(MSG_PENDING_ARM),
+                    CoordinatorTiming.ARM_RETRY_INTERVAL_MS
+                )
+            }
+            is PendingArmPoll.Matched -> {
+                val arm = poll.arm
+                if (arm.packageName !in whitelist || arm.packageName == launcherPackage) return
+                val rules = container.ruleRepository.loaded.compiled.forPackage(arm.packageName)
+                dispatchTrackerEvent(
+                    tracker.onWindowStateChanged(
+                        packageName = arm.packageName,
+                        activityClass = arm.activityClass,
+                        rootPackageName = rootPkg,
+                        now = now,
+                        timing = rules.timing()
+                    ),
+                    now
+                )
+            }
+            is PendingArmPoll.ExpiredSilently -> {
+                SafeLog.d("SkipCoordinator", "pending arm expired silently")
+            }
+        }
+    }
+
+    private fun dispatchTrackerEvent(event: TrackerEvent, now: Long) {
         when (event) {
             is TrackerEvent.Started -> handleSessionStarted(event)
             is TrackerEvent.Ended -> handleTrackerEnded(event, now)
@@ -242,17 +388,35 @@ class SkipCoordinator(
 
     private fun handleContentEvent(pkg: String) {
         if (!enabled) return
+        // Never read launcher content, even if the launcher package was explicitly selected.
+        if (pkg == launcherPackage) return
         if (pkg !in whitelist) return
         if (clickInFlight) return
-        if (!tracker.onContentChanged(pkg, null, timeSource.nowMs())) return
-        scheduleScan(0L)
+        val now = timeSource.nowMs()
+        if (tracker.onContentChanged(pkg, null, now)) {
+            // Same-package content change while a session is active resets the scan backoff.
+            scanBackoff.reset()
+            scheduleScan(0L)
+            return
+        }
+        // No active session for this package: content can arm a session only when the root
+        // actually belongs to the whitelisted target and the tracker accepts the re-entry
+        // (different foreground, or after a launcher leave signal; same foreground is refused).
+        val rootPkg = gateway.rootPackageName
+        if (rootPkg != pkg) return
+        val rules = container.ruleRepository.loaded.compiled.forPackage(pkg)
+        dispatchTrackerEvent(tracker.tryArmFromContent(pkg, rootPkg, now, rules.timing()), now)
     }
 
     private fun handleSessionStarted(started: TrackerEvent.Started) {
+        pendingArm.clear()
+        engineHandler.removeMessages(MSG_PENDING_ARM)
         cancelScan()
-        cancelVerify()
         engineHandler.removeMessages(MSG_TIMEOUT)
         lastObservation = null
+        pendingGesture = null
+        extractionRetry.reset()
+        scanBackoff.reset()
         val timeoutMsg = engineHandler.obtainMessage(MSG_TIMEOUT, started.sessionId)
         engineHandler.sendMessageAtTime(timeoutMsg, started.deadlineAtMs + TIMEOUT_MARGIN_MS)
         SafeLog.d("SkipCoordinator", "session started")
@@ -260,18 +424,34 @@ class SkipCoordinator(
     }
 
     private fun handleTrackerEnded(ended: TrackerEvent.Ended, now: Long) {
-        cancelScan()
-        cancelVerify()
-        engineHandler.removeMessages(MSG_TIMEOUT)
-        lastObservation = null
-        val code = when (ended.reason) {
-            EndReason.TIMEOUT -> ReasonCodes.WINDOW_EXPIRED
-            EndReason.MAX_SCANS_REACHED -> ReasonCodes.MAX_SCANS_REACHED
-            EndReason.LEFT_FOREGROUND -> ReasonCodes.LEFT_FOREGROUND
-            EndReason.SCREEN_OFF -> ReasonCodes.SCREEN_OFF
-            else -> null // click/preview/safety outcomes are recorded explicitly; user stops are not recorded
+        val gesture = pendingGesture?.takeIf { it.sessionId == ended.sessionId }
+        if (gesture != null) pendingGesture = null
+        val active = tracker.activeSession()
+        val hasNewerSession = active != null && active.id != ended.sessionId
+        if (!hasNewerSession) {
+            cancelScan()
+            engineHandler.removeMessages(MSG_TIMEOUT)
+            lastObservation = null
+            extractionRetry.reset()
+            scanBackoff.reset()
         }
-        if (code != null) recordNoMatchIfNeeded(ended.sessionId, ended.packageName, code, now)
+        // A session waiting for gesture re-confirmation that ends for any other reason is finalized
+        // once as CLICK_FAILED(GESTURE_NOT_CONFIRMED); this also marks the outcome as written so
+        // the NO_MATCH branches below cannot add a second record for the same session.
+        if (gesture != null) {
+            recordClickFailedIfNeeded(
+                sessionId = ended.sessionId,
+                packageName = ended.packageName,
+                ruleId = gesture.ruleId,
+                candidateType = gesture.candidateType,
+                reasonCode = ReasonCodes.GESTURE_NOT_CONFIRMED
+            )
+        }
+        // Only MAX_SCANS_REACHED / AMBIGUOUS_TARGETS write NO_MATCH; timeouts, leaving foreground,
+        // screen off, interrupts, user stops and transient failures are silent.
+        TrackerEndRecordPolicy.noMatchReasonCode(ended.reason)?.let { code ->
+            recordNoMatchIfNeeded(ended.sessionId, ended.packageName, code)
+        }
     }
 
     private fun handleTimeout(sessionId: Long) {
@@ -311,15 +491,36 @@ class SkipCoordinator(
         engineHandler.removeMessages(MSG_SCAN)
     }
 
-    private fun cancelVerify() {
-        engineHandler.removeMessages(MSG_VERIFY)
+    /** Clears working state that belongs to the session that just ended (never a newer session). */
+    private fun clearSessionState() {
+        cancelScan()
+        engineHandler.removeMessages(MSG_TIMEOUT)
+        lastObservation = null
+        pendingGesture = null
+        extractionRetry.reset()
+        scanBackoff.reset()
+    }
+
+    /**
+     * Ends-of-session cleanup that respects SessionMessagePolicy: a late result from an older
+     * session must not cancel scheduling or state of a newer active session. When there is no
+     * newer active session, clearing the (already dead) session's pending messages is safe.
+     */
+    private fun clearSessionStateIfNoNewerSession(ended: TrackerEvent.Ended?) {
+        val active = tracker.activeSession()
+        if (SessionMessagePolicy.shouldClearPendingMessages(ended) || active == null) {
+            clearSessionState()
+        }
     }
 
     private fun handleScan() {
         scanScheduled = false
         if (destroyed || !enabled) return
         val active = tracker.activeSession() ?: return
-        if (clickInFlight) return
+        if (clickInFlight) {
+            scheduleScan(CoordinatorTiming.ROOT_RESCAN_DELAY_MS)
+            return
+        }
         val now = timeSource.nowMs()
         when (val permit = tracker.tryAcquireScan(active.id, now)) {
             is ScanPermit.Granted -> performScan(active)
@@ -327,11 +528,23 @@ class SkipCoordinator(
                 ScanDenyReason.THROTTLED -> scheduleScan(permit.retryAfterMs.coerceAtLeast(1L))
                 ScanDenyReason.EXPIRED -> {
                     engineHandler.removeMessages(MSG_TIMEOUT)
-                    recordNoMatchIfNeeded(active.id, active.packageName, ReasonCodes.WINDOW_EXPIRED, now)
+                    val gesture = pendingGesture?.takeIf { it.sessionId == active.id }
+                    if (gesture != null) {
+                        finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                    } else {
+                        // Plain window timeout is silent (no NO_MATCH record); just clear stale state.
+                        clearSessionStateIfNoNewerSession(null)
+                    }
                 }
                 ScanDenyReason.MAX_SCANS_REACHED -> {
                     engineHandler.removeMessages(MSG_TIMEOUT)
-                    recordNoMatchIfNeeded(active.id, active.packageName, ReasonCodes.MAX_SCANS_REACHED, now)
+                    val gesture = pendingGesture?.takeIf { it.sessionId == active.id }
+                    if (gesture != null) {
+                        finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                    } else {
+                        recordNoMatchIfNeeded(active.id, active.packageName, ReasonCodes.MAX_SCANS_REACHED)
+                        clearSessionStateIfNoNewerSession(null)
+                    }
                 }
                 else -> Unit
             }
@@ -340,25 +553,60 @@ class SkipCoordinator(
 
     private fun performScan(session: ActiveSession) {
         val now = timeSource.nowMs()
-        val root: AccessibilityNodeInfo? = runCatching { service.rootInActiveWindow }.getOrNull()
-        if (root == null) {
-            abortSession(session, ReasonCodes.ROOT_UNAVAILABLE, now)
+        val gesture = pendingGesture?.takeIf { it.sessionId == session.id }
+        val scan = gateway.scanRoot()
+        val rooted = scan as? GatewayScan.Rooted
+        if (rooted == null || rooted.rootPackageName != session.packageName) {
+            if (gesture != null) {
+                finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                return
+            }
+            val retryDelay = RootRetryPolicy.nextRetryDelayMs(session.startedAtMs, now)
+            if (retryDelay != null) {
+                // Root may not be ready yet during a cold start: retry every 150ms within 600ms.
+                scheduleScan(retryDelay)
+                return
+            }
+            SafeLog.d(
+                "SkipCoordinator",
+                "root unavailable/mismatch, ending silently code=" +
+                    if (rooted == null) ReasonCodes.ROOT_UNAVAILABLE else ReasonCodes.ROOT_PACKAGE_MISMATCH
+            )
+            val ended = tracker.endSession(session.id, EndReason.TRANSIENT_FAILURE, now)
+            clearSessionStateIfNoNewerSession(ended)
             return
         }
-        val rootPkg = root.packageName?.toString()
-        if (rootPkg != session.packageName) {
-            abortSession(session, ReasonCodes.ROOT_PACKAGE_MISMATCH, now)
-            return
-        }
-        val screen = ScreenMetrics.current(service)
-        val extraction = extractor.extract(root, screen)
+        val screen = rooted.screen
+        val extraction = rooted.extraction
         if (extraction is ExtractionResult.Failure) {
             SafeLog.d("SkipCoordinator", "extraction failed code=${extraction.reason}")
-            abortSession(session, extraction.reason, now)
+            if (gesture != null) {
+                finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                return
+            }
+            val delay = extractionRetry.nextDelayMs()
+            if (delay != null) {
+                scheduleScan(delay)
+                return
+            }
+            // Retry budget exhausted: mark package unsupported (process-lifetime dedupe) and write
+            // at most one SAFE_ABORT record for it.
+            val firstTime = ServiceRuntime.markUnsupportedOnce(session.packageName)
+            if (firstTime && outcomeWritten.add(session.id)) {
+                pruneOutcomeIds()
+                writeRecord(
+                    packageName = session.packageName,
+                    result = RecordResult.SAFE_ABORT,
+                    reasonCode = extraction.reason
+                )
+            }
+            val ended = tracker.endSession(session.id, EndReason.SAFETY_ABORT, now)
+            clearSessionStateIfNoNewerSession(ended)
             return
         }
+        extractionRetry.reset()
         val success = extraction as ExtractionResult.Success
-        val rules = container.ruleRepository.loaded.compiled.forPackage(session.packageName)
+        val rules = rulesFor(session.packageName)
         val outcome: EvalOutcome = try {
             ruleEngine.evaluate(session.packageName, success.snapshot, rules)
         } catch (e: Exception) {
@@ -367,18 +615,31 @@ class SkipCoordinator(
         when (outcome) {
             is EvalOutcome.Abort -> {
                 success.nodeRefs.clear()
-                abortSession(session, reasonCode(outcome.reason), now)
+                if (gesture != null) {
+                    finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                } else {
+                    abortSession(session, reasonCode(outcome.reason), now)
+                }
             }
             is EvalOutcome.NoMatch -> {
                 success.nodeRefs.clear()
                 lastObservation = null
                 when (outcome.reason) {
-                    NoMatchReason.NO_CANDIDATE -> scheduleNextScan(session)
+                    NoMatchReason.NO_CANDIDATE -> {
+                        if (gesture != null) {
+                            finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                        } else {
+                            scheduleScanAfterNoMatch(session)
+                        }
+                    }
                     NoMatchReason.AMBIGUOUS_TARGETS -> {
-                        // Multiple equal-score candidates: never pick arbitrarily. End this session safely.
-                        recordNoMatchIfNeeded(session.id, session.packageName, ReasonCodes.AMBIGUOUS_TARGETS, now)
-                        tracker.endSession(session.id, EndReason.SAFETY_ABORT, now)
-                        cancelPendingSessionMessages()
+                        if (gesture != null) {
+                            finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+                        } else {
+                            // Multiple equal-score candidates: never pick arbitrarily.
+                            val ended = tracker.endSession(session.id, EndReason.AMBIGUOUS_TARGETS, now)
+                            if (ended != null) handleTrackerEnded(ended, now)
+                        }
                     }
                 }
             }
@@ -388,7 +649,8 @@ class SkipCoordinator(
                 refs = success.nodeRefs,
                 rules = rules,
                 screen = screen,
-                now = now
+                now = now,
+                gesture = gesture
             )
         }
     }
@@ -399,7 +661,8 @@ class SkipCoordinator(
         refs: ArrayList<AccessibilityNodeInfo>,
         rules: EffectiveRules,
         screen: ScreenInfo,
-        now: Long
+        now: Long,
+        gesture: PendingGesture?
     ) {
         val appCfg = appConfigs[session.packageName] ?: AppConfig()
         val gate = ActionGatePolicy.decide(
@@ -410,16 +673,26 @@ class SkipCoordinator(
         )
         if (gate == ActionGate.NOT_SELECTED) {
             refs.clear()
-            tracker.endSession(session.id, EndReason.WHITELIST_REMOVED, now)
-            cancelPendingSessionMessages()
+            val ended = tracker.endSession(session.id, EndReason.WHITELIST_REMOVED, now)
+            clearSessionStateIfNoNewerSession(ended)
+            return
+        }
+
+        if (gesture != null) {
+            handleGestureReconfirm(session, gesture, candidate, gate, refs, rules, screen, now)
             return
         }
 
         val previous = lastObservation
-        val stable = previous != null &&
-            previous.ruleId == candidate.ruleId &&
-            previous.candidateType == candidate.candidateType &&
-            nearlyEquals(previous.bounds, candidate.bounds, engineConfig.gestureTolerancePx)
+        val stable = previous != null && ClickFallbackPolicy.isStableConfirmation(
+            previousRuleId = previous.ruleId,
+            previousType = previous.candidateType,
+            previousBounds = previous.bounds,
+            currentRuleId = candidate.ruleId,
+            currentType = candidate.candidateType,
+            currentBounds = candidate.bounds,
+            tolerancePx = engineConfig.gestureTolerancePx
+        )
         lastObservation = CandidateObservation(candidate.ruleId, candidate.candidateType, candidate.bounds)
 
         // Preview mode never clicks. Weak labels additionally require one preview match first.
@@ -430,34 +703,36 @@ class SkipCoordinator(
             } else {
                 ReasonCodes.PREVIEW_MODE
             }
-            recordPreviewMatchIfNeeded(session, candidate, reason, now)
+            val wrotePreviewRecord = recordPreviewMatchIfNeeded(session, candidate, reason)
+            if (wrotePreviewRecord) {
+                maybeShowToast(session.packageName, RecordResult.MATCH_ONLY, reason)
+            }
             // Only a weak-rule preview match unlocks weak auto clicks later (strong rules do not need it).
             if (candidate.isWeak && !appCfg.everMatchedInPreview) {
                 appConfigs = appConfigs + (session.packageName to appCfg.copy(everMatchedInPreview = true))
                 container.settingsRepository.enqueueMarkPreviewMatched(session.packageName)
             }
-            tracker.endSession(session.id, EndReason.PREVIEW_MATCHED, now)
-            cancelPendingSessionMessages()
-            lastObservation = null
+            val ended = tracker.endSession(session.id, EndReason.PREVIEW_MATCHED, now)
+            clearSessionStateIfNoNewerSession(ended)
             return
         }
 
         // Gesture needs two consecutive scans with the same candidate and stable bounds.
         if (candidate.outlet is ClickOutlet.Gesture && !stable) {
             refs.clear()
-            scheduleNextScan(session)
+            scheduleScan(CoordinatorTiming.GESTURE_RECONFIRM_DELAY_MS)
             return
         }
         if (clickInFlight) {
             refs.clear()
+            scheduleScan(CoordinatorTiming.GESTURE_RECONFIRM_DELAY_MS)
             return
         }
         if (!tracker.markClickAttempted(session.id, now)) {
             refs.clear()
             return
         }
-        clickInFlight = true
-        cancelPendingSessionMessages()
+        cancelScan()
 
         val request = ClickRequest(
             sessionId = session.id,
@@ -467,150 +742,428 @@ class SkipCoordinator(
             screen = screen,
             safeRegion = rules.safeRegion,
             allowGestureFallback = engineConfig.allowGestureFallback,
-            gestureStable = stable
+            gestureStable = stable,
+            gestureOnly = false
         )
-        clickExecutor.execute(request) { outcome ->
-            val data = ClickOutcomeData(session.id, session.packageName, candidate, outcome)
+        startClick(
+            sessionId = session.id,
+            packageName = session.packageName,
+            candidate = candidate,
+            gestureFallback = false,
+            request = request
+        )
+    }
+
+    /**
+     * After ACTION_CLICK returned false, only a fresh scan that finds the same rule/candidate type
+     * at nearly the same bounds may dispatch the single gesture downgrade at fresh coordinates.
+     */
+    private fun handleGestureReconfirm(
+        session: ActiveSession,
+        gesture: PendingGesture,
+        candidate: ClickCandidate,
+        gate: ActionGate,
+        refs: ArrayList<AccessibilityNodeInfo>,
+        rules: EffectiveRules,
+        screen: ScreenInfo,
+        now: Long
+    ) {
+        if (gate != ActionGate.AUTO_CLICK) {
+            refs.clear()
+            finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+            return
+        }
+        val confirmed = ClickFallbackPolicy.isStableConfirmation(
+            previousRuleId = gesture.ruleId,
+            previousType = gesture.candidateType,
+            previousBounds = gesture.bounds,
+            currentRuleId = candidate.ruleId,
+            currentType = candidate.candidateType,
+            currentBounds = candidate.bounds,
+            tolerancePx = engineConfig.gestureTolerancePx
+        )
+        if (!confirmed) {
+            refs.clear()
+            finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+            return
+        }
+        if (clickInFlight) {
+            refs.clear()
+            scheduleScan(CoordinatorTiming.GESTURE_RECONFIRM_DELAY_MS)
+            return
+        }
+        if (!tracker.markGestureAttempted(session.id, now)) {
+            refs.clear()
+            finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
+            return
+        }
+        pendingGesture = null
+        lastObservation = null
+        cancelScan()
+        val request = ClickRequest(
+            sessionId = session.id,
+            packageName = session.packageName,
+            candidate = candidate,
+            nodeRefs = refs,
+            screen = screen,
+            safeRegion = rules.safeRegion,
+            allowGestureFallback = engineConfig.allowGestureFallback,
+            gestureStable = true,
+            gestureOnly = true
+        )
+        startClick(
+            sessionId = session.id,
+            packageName = session.packageName,
+            candidate = candidate,
+            gestureFallback = true,
+            request = request
+        )
+    }
+
+    private fun finalizeGestureFailure(gesture: PendingGesture, code: String, now: Long) {
+        if (pendingGesture === gesture) pendingGesture = null
+        recordClickFailedIfNeeded(
+            sessionId = gesture.sessionId,
+            packageName = gesture.packageName,
+            ruleId = gesture.ruleId,
+            candidateType = gesture.candidateType,
+            reasonCode = code
+        )
+        val ended = tracker.endSession(gesture.sessionId, EndReason.CLICK_ATTEMPTED, now)
+        clearSessionStateIfNoNewerSession(ended)
+        SafeLog.d("SkipCoordinator", "gesture fallback failed code=$code")
+    }
+
+    /**
+     * Starts one click action on the engine thread and arms a bounded result watchdog. The
+     * executor callback normally arrives via MSG_CLICK_OUTCOME; if it never arrives (executor
+     * exception, blocked callback path, lost message), [handleClickWatchdog] resets the in-flight
+     * state, ends the session and writes one CLICK_FAILED(CLICK_RESULT_UNKNOWN) record.
+     */
+    private fun startClick(
+        sessionId: Long,
+        packageName: String,
+        candidate: ClickCandidate,
+        gestureFallback: Boolean,
+        request: ClickRequest
+    ) {
+        clickInFlight = true
+        val token = ++clickTokenSeq
+        inFlightClick = InFlightClick(
+            token = token,
+            sessionId = sessionId,
+            packageName = packageName,
+            ruleId = candidate.ruleId,
+            candidateType = candidate.candidateType,
+            gestureFallback = gestureFallback
+        )
+        engineHandler.removeMessages(MSG_CLICK_WATCHDOG)
+        engineHandler.sendMessageDelayed(
+            engineHandler.obtainMessage(MSG_CLICK_WATCHDOG, WatchdogData(token, sessionId)),
+            clickWatchdogMs.coerceAtLeast(1L)
+        )
+        try {
+            clickRunner.execute(request) { outcome ->
+                val data = ClickOutcomeData(sessionId, packageName, candidate, outcome, gestureFallback, token)
+                engineHandler.obtainMessage(MSG_CLICK_OUTCOME, data).sendToTarget()
+            }
+        } catch (t: Throwable) {
+            // A throwing executor must never kill the engine thread; surface a normal failure.
+            val data = ClickOutcomeData(
+                sessionId = sessionId,
+                packageName = packageName,
+                candidate = candidate,
+                outcome = ClickOutcome(
+                    dispatched = false,
+                    method = null,
+                    failureReason = ReasonCodes.CLICK_FAILED,
+                    elapsedMs = 0L
+                ),
+                gestureFallback = gestureFallback,
+                clickToken = token
+            )
             engineHandler.obtainMessage(MSG_CLICK_OUTCOME, data).sendToTarget()
         }
     }
 
-    private fun handleClickOutcome(data: ClickOutcomeData) {
+    private fun handleClickWatchdog(data: WatchdogData) {
+        val inFlight = inFlightClick
+        if (!clickInFlight || inFlight == null || inFlight.token != data.token || inFlight.sessionId != data.sessionId) {
+            return
+        }
         clickInFlight = false
-        if (destroyed) return
+        inFlightClick = null
         val now = timeSource.nowMs()
-        val result = if (data.outcome.dispatched) RecordResult.CLICK_DISPATCHED else RecordResult.CLICK_FAILED
-        val reason = if (data.outcome.dispatched) null else (data.outcome.failureReason ?: ReasonCodes.CLICK_FAILED)
-        var addedRecordId: Long? = null
-        if (outcomeWritten.add(data.sessionId)) {
+        SafeLog.d("SkipCoordinator", "click result watchdog fired")
+        if (outcomeWritten.add(inFlight.sessionId)) {
             pruneOutcomeIds()
-            val id = container.recordsRepository.nextRecordId()
-            addedRecordId = id
-            container.recordsRepository.enqueueAdd(
-                SkipRecord(
-                    id = id,
-                    timestampMs = now,
-                    packageName = data.packageName,
-                    result = result,
-                    ruleId = data.candidate.ruleId,
-                    candidateType = data.candidate.candidateType.name,
-                    reasonCode = reason
-                )
+            writeRecord(
+                packageName = inFlight.packageName,
+                result = RecordResult.CLICK_FAILED,
+                ruleId = inFlight.ruleId,
+                candidateType = inFlight.candidateType?.name,
+                reasonCode = ReasonCodes.CLICK_RESULT_UNKNOWN
             )
         }
-        tracker.endSession(data.sessionId, EndReason.CLICK_ATTEMPTED, now)
-        cancelPendingSessionMessages()
-        lastObservation = null
-        val recordId = addedRecordId
-        if (data.outcome.dispatched && recordId != null && enabled && !destroyed) {
-            scheduleVerification(data.packageName, recordId, data.candidate)
-        }
+        val ended = tracker.endSession(inFlight.sessionId, EndReason.CLICK_ATTEMPTED, now)
+        clearSessionStateIfNoNewerSession(ended)
     }
 
-    private fun scheduleVerification(packageName: String, recordId: Long, candidate: ClickCandidate) {
-        cancelVerify()
+    /** Late/duplicate outcome for a click already finalized by the watchdog or a previous outcome. */
+    private fun handleStaleClickOutcome(data: ClickOutcomeData) {
+        val failure = data.outcome.failureReason ?: ReasonCodes.CLICK_FAILED
+        if (data.outcome.dispatched) {
+            val recordId = writeClickOutcomeRecord(data, RecordResult.CLICK_DISPATCHED, null)
+            if (recordId != null && enabled && !destroyed) {
+                scheduleVerification(data.sessionId, data.packageName, recordId, data.candidate)
+            }
+        } else {
+            writeClickOutcomeRecord(data, RecordResult.CLICK_FAILED, failure)
+        }
+        SafeLog.d("SkipCoordinator", "stale click outcome ignored for scheduling")
+    }
+
+    private fun handleClickOutcome(data: ClickOutcomeData) {
+        if (destroyed) return
+        val inFlight = inFlightClick
+        if (!clickInFlight || inFlight == null || inFlight.token != data.clickToken) {
+            handleStaleClickOutcome(data)
+            return
+        }
+        clickInFlight = false
+        inFlightClick = null
+        engineHandler.removeMessages(MSG_CLICK_WATCHDOG)
+        val now = timeSource.nowMs()
+        val failure = data.outcome.failureReason ?: ReasonCodes.CLICK_FAILED
+
+        if (data.gestureFallback) {
+            // Second and final action of the session: always finalize.
+            val result = if (data.outcome.dispatched) RecordResult.CLICK_DISPATCHED else RecordResult.CLICK_FAILED
+            val reason = if (data.outcome.dispatched) null else failure
+            val recordId = writeClickOutcomeRecord(data, result, reason)
+            val ended = tracker.endSession(data.sessionId, EndReason.CLICK_ATTEMPTED, now)
+            clearSessionStateIfNoNewerSession(ended)
+            if (data.outcome.dispatched && recordId != null && enabled && !destroyed) {
+                scheduleVerification(data.sessionId, data.packageName, recordId, data.candidate)
+            }
+            return
+        }
+
+        if (data.outcome.dispatched) {
+            val recordId = writeClickOutcomeRecord(data, RecordResult.CLICK_DISPATCHED, null)
+            val ended = tracker.endSession(data.sessionId, EndReason.CLICK_ATTEMPTED, now)
+            clearSessionStateIfNoNewerSession(ended)
+            if (recordId != null && enabled && !destroyed) {
+                scheduleVerification(data.sessionId, data.packageName, recordId, data.candidate)
+            }
+            return
+        }
+
+        // Primary action failed. Only a failed ACTION_CLICK (never a failed gesture) may downgrade
+        // to one gesture after the candidate is re-confirmed by a fresh scan.
+        val canFallback = ClickFallbackPolicy.allowsGestureFallback(
+            failureReason = failure,
+            outlet = data.candidate.outlet,
+            allowGestureFallback = engineConfig.allowGestureFallback
+        )
+        if (canFallback && tracker.allowGestureFallback(data.sessionId, now)) {
+            pendingGesture = PendingGesture(
+                sessionId = data.sessionId,
+                packageName = data.packageName,
+                ruleId = data.candidate.ruleId,
+                candidateType = data.candidate.candidateType,
+                bounds = data.candidate.bounds
+            )
+            lastObservation = null
+            cancelScan()
+            scheduleScan(CoordinatorTiming.GESTURE_RECONFIRM_DELAY_MS)
+            SafeLog.d("SkipCoordinator", "click returned false, reconfirming for single gesture downgrade")
+            return
+        }
+
+        writeClickOutcomeRecord(data, RecordResult.CLICK_FAILED, failure)
+        val ended = tracker.endSession(data.sessionId, EndReason.CLICK_ATTEMPTED, now)
+        clearSessionStateIfNoNewerSession(ended)
+    }
+
+    private fun scheduleVerification(sessionId: Long, packageName: String, recordId: Long, candidate: ClickCandidate) {
+        // Verification messages are independent per click (identified by recordId/sessionId) and
+        // never cancel each other or a newer session's scheduling.
         val data = VerificationData(
-            sequence = ++verificationSeq,
+            sessionId = sessionId,
             packageName = packageName,
             recordId = recordId,
             ruleId = candidate.ruleId,
             candidateType = candidate.candidateType,
             bounds = candidate.bounds
         )
-        engineHandler.sendMessageDelayed(engineHandler.obtainMessage(MSG_VERIFY, data), VERIFY_DELAY_MS)
+        engineHandler.sendMessageDelayed(
+            engineHandler.obtainMessage(MSG_VERIFY, data),
+            CoordinatorTiming.VERIFICATION_DELAY_MS
+        )
     }
 
-    /** One bounded read-only check after a dispatched click. Never clicks, never reschedules. */
+    /**
+     * One bounded read-only check after a dispatched click. Never clicks, never reschedules, never
+     * touches session state. "Confirmed gone" requires that the target package's root was actually
+     * read and evaluated; a missing/unreadable root never counts as success.
+     */
     private fun handleVerification(data: VerificationData) {
-        if (!enabled) return
-        val root = runCatching { service.rootInActiveWindow }.getOrNull()
-        val rootPkg = root?.packageName?.toString()
-        val gone: Boolean = if (root == null || rootPkg != data.packageName) {
-            true // target window is gone (e.g., splash Activity finished)
-        } else {
-            val screen = ScreenMetrics.current(service)
-            when (val extraction = extractor.extract(root, screen)) {
-                is ExtractionResult.Failure -> false
-                is ExtractionResult.Success -> {
-                    val rules = container.ruleRepository.loaded.compiled.forPackage(data.packageName)
-                    val outcome = try {
-                        ruleEngine.evaluate(data.packageName, extraction.snapshot, rules)
-                    } catch (e: Exception) {
-                        null
-                    }
-                    extraction.nodeRefs.clear()
-                    val tolerance = max(engineConfig.gestureTolerancePx, (VERIFY_TOLERANCE_DP * screen.density).toInt())
-                    when (outcome) {
-                        is EvalOutcome.NoMatch -> outcome.reason == NoMatchReason.NO_CANDIDATE
-                        is EvalOutcome.ClickCandidateFound -> {
-                            val c = outcome.candidate
-                            !(c.ruleId == data.ruleId &&
-                                c.candidateType == data.candidateType &&
-                                nearlyEquals(c.bounds, data.bounds, tolerance))
+        if (!enabled || destroyed) return
+        val scan = gateway.scanRoot()
+        var rootMatches = false
+        var extractionSucceeded = false
+        var outcome: EvalOutcome? = null
+        var tolerancePx = engineConfig.gestureTolerancePx
+        if (scan is GatewayScan.Rooted) {
+            rootMatches = scan.rootPackageName == data.packageName
+            if (rootMatches) {
+                tolerancePx = maxOf(
+                    engineConfig.gestureTolerancePx,
+                    (VerificationPolicy.LATE_VERIFY_TOLERANCE_DP * scan.screen.density).toInt()
+                )
+                when (val extraction = scan.extraction) {
+                    is ExtractionResult.Failure -> extractionSucceeded = false
+                    is ExtractionResult.Success -> {
+                        extractionSucceeded = true
+                        val rules = rulesFor(data.packageName)
+                        outcome = try {
+                            ruleEngine.evaluate(data.packageName, extraction.snapshot, rules)
+                        } catch (e: Exception) {
+                            null
                         }
-                        is EvalOutcome.Abort -> outcome.reason == AbortReason.ROOT_PACKAGE_MISMATCH
-                        null -> false
+                        extraction.nodeRefs.clear()
                     }
                 }
+            } else {
+                // Root belongs to another package: never evaluate it, but release transient refs.
+                (scan.extraction as? ExtractionResult.Success)?.nodeRefs?.clear()
             }
         }
+        val gone = VerificationPolicy.confirmedGone(
+            rootPackageMatches = rootMatches,
+            extractionSucceeded = extractionSucceeded,
+            outcome = outcome,
+            ruleId = data.ruleId,
+            candidateType = data.candidateType,
+            originalBounds = data.bounds,
+            tolerancePx = tolerancePx
+        )
         if (gone) {
             container.recordsRepository.enqueueUpdateResult(data.recordId, RecordResult.CLICK_VERIFIED_GONE)
+            maybeShowToast(data.packageName, RecordResult.CLICK_VERIFIED_GONE, null)
         }
+    }
+
+    /**
+     * Optional short system Toast (A). Only the app label (resolved via PackageManager for
+     * whitelisted packages, falling back to the package name) and the outcome are shown; never
+     * any screen text. Failures/no-match stay silent.
+     */
+    /**
+     * Effective rules for one package: the static compiled pack extended with that app's
+     * user-defined custom texts (weak literal rules, never applied to any other package).
+     */
+    private fun rulesFor(packageName: String): EffectiveRules {
+        val base = container.ruleRepository.loaded.compiled.forPackage(packageName)
+        val customTexts = appConfigs[packageName]?.customTexts.orEmpty()
+        return if (customTexts.isEmpty()) base else base.withCustomTexts(customTexts)
+    }
+
+    private fun maybeShowToast(packageName: String, result: RecordResult, reasonCode: String?) {
+        if (!skipToastEnabled) return
+        val appName = if (packageName in whitelist) {
+            runCatching { gateway.resolveAppLabel(packageName) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: packageName
+        } else {
+            packageName
+        }
+        val message = SkipToastPolicy.messageFor(result, reasonCode, appName) ?: return
+        runCatching { feedbackNotifier.showToast(message) }
     }
 
     private fun abortSession(session: ActiveSession, code: String, now: Long) {
         if (outcomeWritten.add(session.id)) {
             pruneOutcomeIds()
-            val id = container.recordsRepository.nextRecordId()
-            container.recordsRepository.enqueueAdd(
-                SkipRecord(
-                    id = id,
-                    timestampMs = now,
-                    packageName = session.packageName,
-                    result = RecordResult.SAFE_ABORT,
-                    ruleId = null,
-                    candidateType = null,
-                    reasonCode = code
-                )
+            writeRecord(
+                packageName = session.packageName,
+                result = RecordResult.SAFE_ABORT,
+                reasonCode = code
             )
         }
-        tracker.endSession(session.id, EndReason.SAFETY_ABORT, now)
-        cancelPendingSessionMessages()
-        lastObservation = null
+        val ended = tracker.endSession(session.id, EndReason.SAFETY_ABORT, now)
+        clearSessionStateIfNoNewerSession(ended)
     }
 
-    private fun recordPreviewMatchIfNeeded(session: ActiveSession, candidate: ClickCandidate, reason: String, now: Long) {
-        if (!outcomeWritten.add(session.id)) return
+    private fun writeRecord(
+        packageName: String,
+        result: RecordResult,
+        ruleId: String? = null,
+        candidateType: String? = null,
+        reasonCode: String? = null
+    ): Long {
+        val record = recordFactory.create(
+            packageName = packageName,
+            result = result,
+            ruleId = ruleId,
+            candidateType = candidateType,
+            reasonCode = reasonCode
+        )
+        container.recordsRepository.enqueueAdd(record)
+        return record.id
+    }
+
+    private fun writeClickOutcomeRecord(data: ClickOutcomeData, result: RecordResult, reason: String?): Long? {
+        if (!outcomeWritten.add(data.sessionId)) return null
         pruneOutcomeIds()
-        val id = container.recordsRepository.nextRecordId()
-        container.recordsRepository.enqueueAdd(
-            SkipRecord(
-                id = id,
-                timestampMs = now,
-                packageName = session.packageName,
-                result = RecordResult.MATCH_ONLY,
-                ruleId = candidate.ruleId,
-                candidateType = candidate.candidateType.name,
-                reasonCode = reason
-            )
+        return writeRecord(
+            packageName = data.packageName,
+            result = result,
+            ruleId = data.candidate.ruleId,
+            candidateType = data.candidate.candidateType.name,
+            reasonCode = reason
         )
     }
 
-    private fun recordNoMatchIfNeeded(sessionId: Long, packageName: String, code: String, now: Long) {
+    private fun recordClickFailedIfNeeded(
+        sessionId: Long,
+        packageName: String,
+        ruleId: String?,
+        candidateType: CandidateType?,
+        reasonCode: String
+    ) {
         if (!outcomeWritten.add(sessionId)) return
         pruneOutcomeIds()
-        val id = container.recordsRepository.nextRecordId()
-        container.recordsRepository.enqueueAdd(
-            SkipRecord(
-                id = id,
-                timestampMs = now,
-                packageName = packageName,
-                result = RecordResult.NO_MATCH,
-                ruleId = null,
-                candidateType = null,
-                reasonCode = code
-            )
+        writeRecord(
+            packageName = packageName,
+            result = RecordResult.CLICK_FAILED,
+            ruleId = ruleId,
+            candidateType = candidateType?.name,
+            reasonCode = reasonCode
+        )
+    }
+
+    private fun recordPreviewMatchIfNeeded(session: ActiveSession, candidate: ClickCandidate, reason: String): Boolean {
+        if (!outcomeWritten.add(session.id)) return false
+        pruneOutcomeIds()
+        writeRecord(
+            packageName = session.packageName,
+            result = RecordResult.MATCH_ONLY,
+            ruleId = candidate.ruleId,
+            candidateType = candidate.candidateType.name,
+            reasonCode = reason
+        )
+        return true
+    }
+
+    private fun recordNoMatchIfNeeded(sessionId: Long, packageName: String, code: String) {
+        if (!outcomeWritten.add(sessionId)) return
+        pruneOutcomeIds()
+        writeRecord(
+            packageName = packageName,
+            result = RecordResult.NO_MATCH,
+            reasonCode = code
         )
     }
 
@@ -621,32 +1174,22 @@ class SkipCoordinator(
         }
     }
 
-    private fun cancelPendingSessionMessages() {
-        cancelScan()
-        engineHandler.removeMessages(MSG_TIMEOUT)
-    }
-
-    private fun scheduleNextScan(session: ActiveSession) {
-        scheduleScan(session.timing.scanThrottleMs.coerceAtLeast(1L))
+    private fun scheduleScanAfterNoMatch(session: ActiveSession) {
+        val backoff = scanBackoff.nextDelayMs()
+        scheduleScan(maxOf(backoff, session.timing.scanThrottleMs))
     }
 
     private fun handleScreenOff() {
-        if (!enabled) {
-            tracker.onScreenOff(timeSource.nowMs())
-            return
-        }
         val now = timeSource.nowMs()
-        cancelPendingSessionMessages()
-        cancelVerify()
-        lastObservation = null
+        pendingArm.clear()
+        engineHandler.removeMessages(MSG_PENDING_ARM)
         tracker.onScreenOff(now)?.let { handleTrackerEnded(it, now) }
     }
 
     private fun handleInterrupt() {
         val now = timeSource.nowMs()
-        cancelPendingSessionMessages()
-        cancelVerify()
-        lastObservation = null
+        pendingArm.clear()
+        engineHandler.removeMessages(MSG_PENDING_ARM)
         tracker.onInterrupt(now)?.let { handleTrackerEnded(it, now) }
     }
 
@@ -656,7 +1199,10 @@ class SkipCoordinator(
         engineHandler.removeCallbacksAndMessages(null)
         scanScheduled = false
         clickInFlight = false
+        inFlightClick = null
         lastObservation = null
+        pendingGesture = null
+        pendingArm.clear()
         tracker.onServiceStopped(timeSource.nowMs())
     }
 
@@ -669,12 +1215,6 @@ class SkipCoordinator(
         AbortReason.UNCONFIRMED_CLICK_AREA -> ReasonCodes.UNCONFIRMED_CLICK_AREA
     }
 
-    private fun nearlyEquals(a: IntRect, b: IntRect, tolerancePx: Int): Boolean =
-        kotlin.math.abs(a.left - b.left) <= tolerancePx &&
-            kotlin.math.abs(a.top - b.top) <= tolerancePx &&
-            kotlin.math.abs(a.right - b.right) <= tolerancePx &&
-            kotlin.math.abs(a.bottom - b.bottom) <= tolerancePx
-
     private companion object {
         const val MSG_WINDOW = 1
         const val MSG_CONTENT = 2
@@ -686,10 +1226,11 @@ class SkipCoordinator(
         const val MSG_SCREEN_OFF = 8
         const val MSG_INTERRUPT = 9
         const val MSG_STOP = 10
+        const val MSG_PENDING_ARM = 11
+        const val MSG_PACKAGE_CHANGED = 12
+        const val MSG_CLICK_WATCHDOG = 13
 
         const val TIMEOUT_MARGIN_MS = 5L
-        const val VERIFY_DELAY_MS = 600L
-        const val VERIFY_TOLERANCE_DP = 8.0
         const val MAX_TRACKED_SESSIONS = 32
     }
 }

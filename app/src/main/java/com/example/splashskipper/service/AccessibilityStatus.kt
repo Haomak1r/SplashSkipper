@@ -8,6 +8,8 @@ import com.example.splashskipper.data.AppSettings
 
 enum class ServiceStatus {
     NOT_AUTHORIZED,
+    /** Neutral transient state right after returning from system settings (F4, ~1.5s window). */
+    CONFIRMING,
     AUTHORIZED_NOT_RUNNING,
     RUNNING
 }
@@ -45,9 +47,15 @@ object AccessibilityStatus {
     }
 }
 
-fun computeServiceStatus(settings: AppSettings, accessibilityEnabled: Boolean, connected: Boolean): ServiceStatus = when {
+fun computeServiceStatus(
+    settings: AppSettings,
+    accessibilityEnabled: Boolean,
+    connected: Boolean,
+    confirming: Boolean = false
+): ServiceStatus = when {
     !settings.consentAccepted -> ServiceStatus.NOT_AUTHORIZED
+    connected -> ServiceStatus.RUNNING
     !accessibilityEnabled -> ServiceStatus.NOT_AUTHORIZED
-    !connected -> ServiceStatus.AUTHORIZED_NOT_RUNNING
-    else -> ServiceStatus.RUNNING
+    confirming -> ServiceStatus.CONFIRMING
+    else -> ServiceStatus.AUTHORIZED_NOT_RUNNING
 }

@@ -13,16 +13,50 @@
 
 > 本工具只尝试点击应用官方提供的“跳过”控件，不拦截网络广告，不伪造广告曝光或点击，不绕过倒计时、登录、付费或任何验证。无法确认时安全失败，不点击。
 
-## 下载 APK（v0.2.0）
+## 下载 APK（GitHub Release：v0.3.0）
 
 - 发布页：[GitHub Releases — Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper/releases/latest)
 - 源码仓库：[https://github.com/Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper)
-- 下载：`SplashSkipper-v0.2.0.apk` —— **Release 优化构建**（R8 混淆/压缩 + 资源压缩 + 基线 Profile，约 2.9 MB，滑动与启动明显更流畅；使用本机调试证书签名，可直接侧载安装/覆盖升级 v0.1.0；正式分发前请自行配置正式签名）
-- 测试用 Debug 包（约 28 MB，包含仅 Debug 可见的“模拟开屏广告”测试页与测试规则）不随 v0.2.0 Release 上传，需要时在本地执行 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
-- 安装：`adb install -r SplashSkipper-v0.2.0.apk`，或传到手机用文件管理器安装
+- 下载：`SplashSkipper-v0.3.0.apk`（3,157,150 字节，约 3.0 MB）—— **Release 优化构建**（R8 混淆/压缩 + 资源压缩 + 基线 Profile；使用本机 Android Debug 证书签名，与 v0.1.0/v0.2.0 为同一证书，可直接侧载安装/覆盖升级；仅用于侧载测试，正式分发前请自行配置正式签名）
+- SHA-256：`f2c541d0dc291844dc3185fe5608fd610122f899bbe05b2917ea7c0bd7337e1d`（Release 同时提供 `SplashSkipper-v0.3.0.apk.sha256`，内容格式为 `<SHA-256>  SplashSkipper-v0.3.0.apk`）
+- 测试用 Debug 包（约 28 MB，包含仅 Debug 可见的“模拟开屏广告”测试页与测试规则）不随 v0.3.0 Release 上传，需要时在本地执行 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
+- 安装：`adb install -r SplashSkipper-v0.3.0.apk`，或传到手机用文件管理器安装
 - 首次使用请先在应用内阅读披露并手动开启无障碍服务（Android 13+ 侧载需先“允许受限设置”），并**先用“仅识别（预览）”验证**再开启自动点击。
+- 旧版本 v0.1.0（Debug APK）与 v0.2.0（界面现代化 + 性能优化）仍可在 GitHub Releases 页面查看与下载。
 
-> 说明：GitHub Release 中的 APK 由 `app/build/outputs/apk/release/app-release.apk` 重命名得到，内容一致；SHA-256 校验值随 Release 一起提供。
+> 说明：GitHub Release 中的 APK 由 `app/build/outputs/apk/release/app-release.apk` 重命名得到，内容完全一致（字节数与 SHA-256 已核对）；SHA-256 校验值同时随 Release 的 `.sha256` 资产提供。
+
+### v0.3.0 更新内容
+
+本版本为“正确性修复 + 体验优化 + 功能扩展”（含数据洞察、自定义识别文案、记录筛选、备份与 CSV 导出、批量操作、快捷设置磁贴等），不改变安全边界（Manifest 仍不申请任何敏感权限，仅新增 MAIN/HOME 的 `<queries>` 声明用于解析默认桌面；快捷设置磁贴只声明由系统持有的 `BIND_QUICK_SETTINGS_TILE` 绑定权限）：
+
+- **记录时间戳改用墙上时钟**：修复记录时间显示为 1970 年的问题；会话定时仍使用 `uptimeMillis`。**旧数据变更说明**：旧版本写入的错误时间戳（单调时钟值，早于 2020-01-01）无法还原，应用在解析本地记录时会自动丢弃这些记录，仅保留有效时间戳记录。
+- **冷启动瞬态失败有界重试**：root 尚未就绪时改为 600ms 内重试（窗口事件每 100ms 复查、会话扫描每 150ms 重扫），不再立即“安全中止”；节点提取失败按 150→300→600→600ms 重试，仍失败时按包去重只记录一次并在应用行内提示“可能不支持：界面结构无法读取”。
+- **记录降噪**：正常无广告启动、超时、切走、熄屏不再写入“未匹配”；“未匹配”只在达到扫描上限或发现多个相似按钮时出现；每个会话最多一条结果记录。
+- **点击复核更准确**：只有真正读到目标应用界面并确认候选消失才升级为“点击后按钮消失”；root 为空或已切走时保持“点击已派发”。手势结果改为等待系统回调（800ms 超时按已派发/结果未知处理），新增“手势被系统取消”。
+- **跨会话竞态隔离**：旧会话的迟到结果不会取消新会话的扫描与超时消息。
+- **扫描退避**：无候选时按 150/150/300/600/1000ms 退避，静态无广告页面 7 秒内约扫描 10 次（原为 45 次）；同包 content-changed 重置退避。
+- **冷却只针对真实点击**：仅点击尝试后冷却 ≥5 秒，其他结束只做约 0.8 秒重入防抖；超时后约 1 秒内重新进入即可重新布防。
+- **手势降级可达且安全**：节点点击返回 false 后 150ms 重扫，确认同一候选位置稳定才用新坐标派发一次手势；每会话动作总数仍不超过 2 次；不稳定/消失/超时/离开均写入 `CLICK_FAILED(GESTURE_NOT_CONFIRMED)`。
+- **从桌面返回可重新识别**：新增默认桌面离开信号（仅接收桌面的窗口切换事件，不读取桌面内容）；披露文案同步更新并将 `DISCLOSURE_VERSION` 提升到 2，旧版本同意需重新确认（保留白名单与记录）。
+- **界面与交互优化**：首页改为“下一步”单按钮引导；统计改为“今日已跳过/累计已跳过/已选择应用”（识别次数作为次要小字）；应用列表已选置顶、已卸载分组、弱规则上传预览匹配后行内提供“开启自动点击”、支持搜索清除与全部空态；记录页逐条懒加载并支持长按查看/复制原始代码；设置页文案去技术化并把技术内容收进可折叠“技术细节”；披露页区分“同意”与“查看”两种模式并修复清栈后返回键重新露出披露页的问题；读屏语义（整行开关/复选、状态卡自动播报）、服务状态“正在确认服务状态…”中性过渡态、应用列表刷新状态模型、保存失败 Snackbar、撤回同意结构化结果与按钮底部文案适配（大字体/窄屏/横屏）一并完善。
+- **点击结果看门狗与引擎线程执行（第 2 轮加固）**：`ACTION_CLICK` 等跨进程调用与 `dispatchGesture` 整体移到引擎线程执行，手势回调与 800ms 超时也绑定引擎 Handler，主线程不再执行点击/手势 Binder 调用；新增可配置的 3 秒点击结果看门狗（`CLICK_RESULT_WATCHDOG_MS`），若回调未到达或执行器抛异常，会复位点击在途状态、结束会话并写入一条 `CLICK_FAILED(CLICK_RESULT_UNKNOWN)`（界面显示“未收到点击结果，已超时放弃”），确保引擎不会永久停摆；新增 token 机制区分迟到/重复结果，不会重复写记录或干扰新会话调度。
+- **数据层并发与持久化加固**：`SettingsRepository` 的读取-修改-写入在 DataStore `edit {}` 原子事务内完成并由仓库互斥按调用顺序串行，引擎线程的 `enqueueMarkPreviewMatched` 不会覆盖 UI 同时修改的 `autoClick/selected`；新增测试固定“今日/累计已跳过”与识别计数在进程重启后保留、200 条记录淘汰最旧记录时累计数不减少、记录写入失败同一失败连续段只提示一次且成功写入后复位。
+- **服务生命周期加固**：`onServiceConnected` 幂等释放旧的协调器/广播接收器并复位 `filterApplyFailed`，首次设置快照到达后应用真实事件过滤；重新开启服务且过滤设置成功后，“事件过滤设置失败”提示会自动消失。
+- **应用图标升级**：自适应图标背景改为品牌蓝→青的纯矢量渐变，前景为“倒计时圆环 + 双快进跳过符号”并全部落在 66/108 安全区内；新增 Android 13+ `monochrome` 主题图标层与 `ic_launcher_round.xml`，`roundIcon` 指向独立圆形图标资源；无任何新依赖与位图。
+- **跳过反馈 Toast（第 3 轮功能扩展 A）**：新增设置项 `skipToastEnabled`（默认开启；设置页“反馈”分组“跳过时显示提示”可关闭）。仅在复核确认“点击后按钮消失”时提示“已跳过「应用名」的开屏广告”；预览匹配提示“已识别到「应用名」的跳过按钮（仅识别，未点击）”，弱规则首次识别提示“已识别到「应用名」的跳过按钮，确认记录后可开启自动点击”；点击已派发、未匹配、安全中止、点击失败等结果保持静默。纯文本策略 `SkipToastPolicy` 在引擎线程生成文本，应用名只对白名单应用通过 PackageManager 解析（失败回退包名），再由主线程 Handler 调用系统 `Toast` 显示；不读取、不展示任何屏幕文字。
+- **首页数字动效（B）**：`今日已跳过` / `累计已跳过` 数字变化使用 `AnimatedContent`（250ms 淡入淡出 + 纵向滑动），统计卡片配合 `animateContentSize` 平滑过渡；遵循系统“动画时长缩放 / 移除动画”设置，关闭动画时直接切换；未引入新依赖。
+- **应用列表“上次结果”（C）**：每行在应用名下方显示由本地记录推导的最近一次结果摘要，如“上次：已跳过 · 今天 08:12”“上次：安全中止 · 12月20日”“上次：点击已派发 · 昨天 21:40”，无记录显示“尚未记录”；未匹配显示具体原因（如“上次：启动窗口内未发现跳过按钮 · 昨天 21:40”）；复用记录页中文原因映射，由 ViewModel 从最近 ≤200 条记录按包名取最新一条派生，相对日期在组合时按 `LocalDate.now()` 实时计算。
+- **受限设置一键打开应用信息页（D）**：开启无障碍服务页与设置页的受限设置引导卡新增“打开本应用的应用信息页”按钮（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:` URI），引导文案更新为三步；若系统无法打开则通过 Snackbar 提示手动路径“设置 → 应用 → 查看全部应用 → 开屏跳过助手”。
+- **快捷设置磁贴（E）**：新增 `SkipTileService` 快捷设置磁贴（声明系统持有的 `BIND_QUICK_SETTINGS_TILE` 绑定权限，不向用户申请任何权限、不保活）；`TileStatePolicy` 四态：未同意→“未设置”（点击打开主界面），总开关关闭→“已暂停”，总开关开启且服务运行→“已开启”，总开关开启但服务未连接→“服务未运行”；点击仅切换并持久化总开关，不直接操作无障碍服务；`onStartListening` / `onTileAdded` 读取最新状态，停止监听/移除/销毁时取消协程收集；设置页“反馈”分组补充添加磁贴说明。
+- **规则强文案变体（F）**：`rules.json` 的 `strongText` 追加 6 条保守正则（`跳过此/本广告`、`跳过（开屏/启动）广告` 及带空格/括号/1–30 倒计时的形式、`跳过 N 秒 广告`、`Skip Ad ›/»/→`、`Skip >/›/»/→`），并同步写入 `descriptions`；`minScore`、安全区域、危险词以及“跳过 / 关闭 / × / Skip / 立即跳过 / 跳过引导”等弱文案保持不匹配。
+- **最近 7 天跳过统计图（第 4 轮 A）**：记录页顶部新增“最近 7 天”卡片，用 Compose `Canvas` 绘制 7 根柱子（无图表库）：柱高按窗口内最大值等比缩放，今天用主题主色高亮、其余用柔和主色，柱顶显示非零次数，柱下方标星期（今天标“今天”）；标题右侧显示“共跳过 N 次”，空数据显示低调的空柱与“还没有跳过记录”，底部注明“基于最近 200 条记录统计”；整个图表合并为一个无障碍语义节点，`contentDescription` 为“最近 7 天跳过统计：周三 2 次，…，共 5 次”。纯函数 `buildWeeklySkipStats(records, today)` 只统计 `CLICK_VERIFIED_GONE`，窗口为含今天在内的最近 7 天，正确处理跨月、跨年、闰年 2 月 29 日，窗口外/未来记录与 0 条日期自动补 0。
+- **应用专属“自定义识别文案”（第 4 轮 B）**：每个应用行新增 48dp“更多选项”图标按钮（`contentDescription = "更多选项：{应用名}"`），打开「{应用名}」的更多选项弹层：可为单个应用添加最多 5 条自定义文案（先 trim、长度 1–16 字符、禁止控制字符、按归一化结果去重、空列表等价于未设置），已添加项以可删除 chip 展示，输入不合法或达到上限时在弹层内显示提示文本（不弹 Toast），保存后立即写入 `SettingsRepository`（DataStore apps JSON）并更新内存状态。引擎把该应用的自定义文案归一化后用 RE2/J `Pattern.quote` 编译为**弱规则字面量**（整串匹配文本与 contentDescription），命中时 `isWeak = true`、`ruleId = custom-text-1..5`（不含用户原文）；沿用现有 `ActionGate`，因此自动点击前必须先有一次「仅识别」预览确认（`WEAK_RULE_NEEDS_PREVIEW`），新增自定义文案会重置该应用的弱规则预览确认标记；只对该应用生效，危险词/排除词、安全区域、尺寸、敏感页面中止等硬门槛不变；`rules.json` 与回退逻辑不受影响。
+- **记录页按结果筛选（第 4 轮 C）**：在统计图与列表之间新增一行可横向滚动的 `FilterChip`：`全部` / `已跳过`（`CLICK_VERIFIED_GONE`）/ `仅识别`（`MATCH_ONLY`）/ `已点击`（`CLICK_DISPATCHED`）/ `未成功`（`CLICK_FAILED`、`SAFE_ABORT`、`NO_MATCH`）。筛选先于按天分组执行，没有结果的日期标题不显示；筛选后为空显示“没有符合条件的记录”与“清除筛选”按钮；筛选状态用 `rememberSaveable` 保存（切换底部标签后不丢），列表 key 保持稳定、仍逐条懒加载；顶部统计、7 天统计图与页脚仍基于全部记录。
+- **设置备份与恢复（第 5 轮 A）**：设置页新增“备份与恢复”分组，使用系统 Storage Access Framework 文件选择器（`CreateDocument("application/json")` / `OpenDocument()`，**不申请任何存储权限**）。“导出设置”生成 `SplashSkipper-settings-YYYYMMDD.json`，内容仅包含 `format`（`splash-skipper-settings`）、`version`（1）、`masterEnabled`、`skipToastEnabled` 与每个应用的 `selected` / `autoClick` / `everMatchedInPreview` / `customTexts`，**不包含同意状态、同意版本、引导标记或记录**。“导入设置”读取后严格校验（JSON 结构、format/version、字段缺失/未知字段、类型不允许字符串冒充数字/布尔、包名格式、最多 500 个应用、256KB 大小上限、自定义文案复用 `CustomTextRules` 校验），任何不合法都不修改任何状态并 Snackbar 提示“文件格式不正确，未做任何修改”；合法时弹出确认对话框显示将导入的应用数、已勾选数与自动点击数量及将覆盖当前设置的提示，确认后通过一次 DataStore `edit {}` 原子写入并保留当前同意状态与记录；导入时所有应用的 `everMatchedInPreview` **一律重置为 false**（新环境必须重新完成预览确认），弹层/说明与 README 均明确告知。
+- **导出处理记录为 CSV（第 5 轮 B）**：记录页“结果说明”卡片下方新增“导出记录”按钮，使用 `CreateDocument("text/csv")` 生成 `SplashSkipper-records-YYYYMMDD.csv`（同样不需要存储权限）。列为 `时间,包名,结果,候选类型,规则ID,原因代码`：时间用本地 `yyyy-MM-dd HH:mm:ss`，结果与候选类型复用现有中文标签（缺失留空），规则 ID 与原因代码保留原始代码；严格按 RFC 4180 转义（含逗号/引号/CR/LF 的字段加双引号并把 `"` 写成 `""`），每行（含表头与最后一行）以 `\r\n` 结尾；按时间戳倒序导出（最新在前，与存储/显示顺序一致）。空记录也能导出（只有表头）。文件写入时在开头添加 UTF-8 BOM（`\uFEFF`）以便 Excel 正确识别中文，纯函数 `buildRecordsCsv` 本身返回不含 BOM 的标准 CSV；写入失败 Snackbar 提示“导出失败，请重试”。不导出任何界面原文（记录本身也不包含）。
+- **应用列表批量操作（第 5 轮 C）**：应用管理页“已选 N”下方新增三个紧凑文字按钮：`全选（仅识别）`（对当前全部可启动应用一次原子写入 `selected=true, autoClick=false`，不弹确认）、`全部设为仅识别`（确认文案“将所有应用的自动点击关闭，只保留识别与记录？”，把所有已选择应用的 `autoClick` 设为 false，保留选择状态、自定义文案与 `everMatchedInPreview`）、`清空选择`（确认文案“将取消全部已选择的应用，并停止处理它们。记录不会被删除。”，取消全部选择并停止处理）。三项操作均通过 `SettingsRepository` 新方法在单次 DataStore `edit {}` 内原子完成，失败沿用“保存失败，请重试”；列表加载中、出错或为空时三个按钮不可用。
+- **自动化测试扩充至 189 项**（含 Robolectric 驱动的真实 `SkipCoordinator` 集成测试、`ShadowToast` 提示集成测试、`ClickExecutor` 线程归属测试、磁贴 Manifest/状态策略测试、7 天统计与自定义文案/筛选/备份/CSV/批量操作纯逻辑测试及 Compose UI 测试）。
 
 ### v0.2.0 更新内容
 
@@ -41,58 +75,81 @@ SplashSkipper/
     ├── build.gradle.kts
     └── src/
         ├── main/
-        │   ├── AndroidManifest.xml               # 无任何敏感权限；<queries> MAIN/LAUNCHER；无障碍服务声明
+        │   ├── AndroidManifest.xml               # 无任何敏感权限；<queries> MAIN/LAUNCHER + MAIN/HOME；无障碍服务声明；快捷设置磁贴服务声明
         │   ├── assets/rules.json                 # 静态规则包（schemaVersion=1）
+        │   ├── res/drawable/ic_launcher_*.xml    # 自适应图标：矢量渐变背景、倒计时圆环+双快进前景、monochrome 主题层
+        │   ├── res/drawable/ic_tile_skip.xml     # 快捷设置磁贴 24dp 双快进矢量图标
+        │   ├── res/mipmap-anydpi*/               # ic_launcher.xml 与 ic_launcher_round.xml（含 <monochrome>）
         │   ├── res/xml/accessibility_service_config.xml
         │   ├── res/xml/data_extraction_rules.xml # 禁止云备份与设备间迁移
-        │   ├── res/values*/                       # 字符串、主题、颜色
+        │   ├── res/values*/                       # 字符串、主题、颜色（含图标品牌色）
         │   └── java/com/example/splashskipper/
         │       ├── SplashSkipperApplication.kt
         │       ├── MainActivity.kt
         │       ├── di/AppContainer.kt             # 手动依赖注入（UI 与服务同进程共用）
         │       ├── data/
-        │       │   ├── AppSettings.kt             # DataStore：同意、总开关、白名单、每应用预览/自动、规则版本
-        │       │   ├── RecordsRepository.kt       # DataStore：最多 200 条最小记录、今日/累计触发计数
-        │       │   └── AppListRepository.kt       # MAIN/LAUNCHER intent 查询可启动应用（不申请 QUERY_ALL_PACKAGES）
+        │       │   ├── AppSettings.kt             # DataStore：同意(v2)、总开关、跳过提示开关、白名单、每应用预览/自动/自定义文案、规则版本；导入与批量操作原子写入
+        │       │   ├── CustomTextRules.kt         # 纯 Kotlin：应用自定义识别文案的 trim/长度/控制字符/去重/上限 5 条校验与清洗
+        │       │   ├── SettingsBackup.kt          # 纯 Kotlin：设置备份 JSON 导出 toJson、严格校验 parse（不含同意/记录，导入重置预览标记）
+        │       │   ├── RecordFactory.kt           # 纯 Kotlin 记录工厂（墙上时钟时间戳，可单测）
+        │       │   ├── RecordsRepository.kt       # DataStore：最多 200 条最小记录、今日/累计 已跳过 与 识别 计数、写入失败提示流
+        │       │   └── AppListRepository.kt       # MAIN/LAUNCHER 查询可启动应用、MAIN/HOME 解析默认桌面；按密度像素缓存图标
         │       ├── engine/                        # 纯 Kotlin，无 Android 依赖，JVM 可测
         │       │   ├── Models.kt                  # IntRect / ScreenInfo / UiNode / UiSnapshot
         │       │   ├── TextNormalizer.kt          # NFKC、去零宽、小写、空白折叠、截断
-        │       │   ├── SessionTracker.kt          # 启动会话状态机（可控时间源）
-        │       │   ├── CompiledRules.kt           # EffectiveRules / CompiledRules（RE2/J 编译）
-        │       │   ├── RuleEngine.kt              # 硬门槛优先 + 信号评分 + 出口解析
-        │       │   └── ActionPolicy.kt            # 预览/自动策略 + 点击动作链规划
+        │       │   ├── SessionTracker.kt          # 启动会话状态机（冷却/防抖、手势预算、桌面离开、内容布防）
+        │       │   ├── CoordinatorPolicies.kt     # PendingArm/提取重试/复核/手势结果/退避/降噪/跨会话策略
+        │       │   ├── CompiledRules.kt           # EffectiveRules / CompiledRules（RE2/J 编译）；withCustomTexts 追加单应用自定义弱规则字面量
+        │       │   ├── RuleEngine.kt              # 硬门槛优先 + 信号评分 + 出口解析；自定义文案命中为弱规则（ruleId custom-text-N）
+        │       │   ├── ActionPolicy.kt            # 预览/自动策略 + 单动作点击规划（INITIAL / GESTURE_DOWNGRADE）
+        │       │   ├── SkipToastPolicy.kt         # 纯文本策略：哪些结果/原因显示哪种跳过反馈提示
+        │       │   └── TileStatePolicy.kt         # 纯策略：快捷设置磁贴四态与点击后的总开关目标状态
         │       ├── rules/
         │       │   ├── RulePack.kt                # @Serializable DTO、严格 JSON 校验、保守回退规则
         │       │   └── RuleRepository.kt          # 读取 assets/rules.json，失败回退内置保守规则
         │       ├── service/
         │       │   ├── SkipAccessibilityService.kt
-        │       │   ├── SkipCoordinator.kt         # 单线程引擎 actor：会话/扫描/记录/点击后复核
+        │       │   ├── SkipCoordinator.kt         # 单线程引擎 actor：会话/退避扫描/记录/手势降级/复核/点击结果看门狗/跳过提示
+        │       │   ├── SkipFeedback.kt            # SkipFeedbackNotifier 接口 + AndroidSkipToastNotifier（主线程显示系统 Toast）
+        │       │   ├── SkipTileService.kt         # 快捷设置磁贴：读本地设置与服务状态、点击仅切换总开关
+        │       │   ├── CoordinatorGateway.kt      # 协调器与无障碍服务/PackageManager 的窄接口（含白名单应用名解析，可注入假实现测试）
         │       │   ├── NodeExtractor.kt           # 800 节点 / 25 层 / 50ms 预算，有界 BFS
-        │       │   ├── ClickExecutor.kt           # ACTION_CLICK 自身 → 父节点 → dispatchGesture
-        │       │   ├── AccessibilityStatus.kt     # 系统是否已启用本服务；服务三态计算
+        │       │   ├── ClickExecutor.kt           # 引擎线程单动作执行 + 异步手势回调（onCompleted/onCancelled/800ms 超时）
+        │       │   ├── AccessibilityStatus.kt     # 系统是否已启用本服务；服务四态（含“正在确认服务状态…”）
         │       │   ├── ScreenMetrics.kt
-        │       │   └── ServiceRuntime.kt          # 仅持有服务的 WeakReference，供 UI 请求 disableSelf
+        │       │   └── ServiceRuntime.kt          # 服务 WeakReference、connected、unsupportedPackages、filterApplyFailed
         │       ├── diagnostics/Diagnostics.kt     # 仅输出短代码的 debug 日志
         │       └── ui/
-        │           ├── SplashSkipperRoot.kt       # 导航：欢迎/披露/开启服务/主界面
-        │           ├── AppViewModel.kt
-        │           ├── DisclosureText.kt          # 独立披露全文
-        │           ├── SystemSettingsNavigator.kt
-        │           ├── AppViewModel.kt / components/Common.kt
+        │           ├── SplashSkipperRoot.kt       # 导航：欢迎/披露(同意|查看)/开启服务/主界面 + Snackbar
+        │           ├── AppViewModel.kt            # UiState/AppListState、确认态、可取消刷新、撤回同意结果；SAF 设置导入/导出与 CSV 导出读写、批量操作
+        │           ├── UiLogic.kt                 # 纯逻辑：首页下一步/总开关副标题/运行副状态/应用列表空态
+        │           ├── SnackbarMessage.kt
+        │           ├── DisclosureText.kt          # 独立披露全文（版本 2）
+        │           ├── SystemSettingsNavigator.kt # 打开无障碍/通用设置；openAppInfo 打开本应用应用信息页（返回 Boolean）
+        │           ├── components/Common.kt       # 自适应按钮/分段开关/统计行（数字 AnimatedContent 动效）、状态徽章、RecordRow（中文映射+长按）、受限设置引导卡
+        │           ├── components/RecordFormatting.kt / RecordLabels.kt / RecordListBuilder.kt / RecordSummary.kt / RecordFilter.kt  # 时间格式、中文映射、分组、应用行“上次结果”、记录结果筛选
+        │           ├── components/WeeklySkipStats.kt / WeeklySkipChart.kt  # 最近 7 天统计纯函数 + Compose Canvas 柱状图卡片
+        │           ├── components/RecordsCsv.kt   # RFC 4180 CSV 生成纯函数 buildRecordsCsv、BOM 常量与导出文件名
         │           ├── screens/OnboardingScreens.kt
         │           ├── screens/HomeScreen.kt
-        │           ├── screens/AppsScreen.kt
-        │           ├── screens/RecordsScreen.kt
-        │           └── screens/SettingsScreen.kt
+        │           ├── screens/AppsScreen.kt      # 应用列表、行内“更多选项”自定义文案弹层、上次结果、批量操作按钮与确认弹窗
+        │           ├── screens/RecordsScreen.kt   # 7 天统计图、统计卡、导出记录按钮、结果筛选 chips、记录列表
+        │           └── screens/SettingsScreen.kt  # 备份与恢复分组（SAF 导出/导入按钮与导入确认对话框）、反馈、本地记录等
         ├── debug/
         │   ├── AndroidManifest.xml                # 注册 Debug 专用模拟开屏页面
         │   └── java/.../debug/FixtureActivity.kt  # 模拟开屏广告（仅用于真机验证，不代表任何真实 App）
         └── test/java/com/example/splashskipper/
+            ├── data/FakeDataStore.kt（测试替身）+ RecordFactoryTest.kt / RecordsRepositoryTest.kt / SettingsRepositoryTest.kt / CustomTextRulesTest.kt / SettingsBackupTest.kt
             ├── engine/TestFixtures.kt
             ├── engine/RuleEngineTest.kt
             ├── engine/SessionTrackerTest.kt
             ├── engine/ActionPolicyTest.kt
-            └── rules/RulePackValidatorTest.kt
+            ├── engine/CoordinatorPoliciesTest.kt / SkipToastPolicyTest.kt / TileStatePolicyTest.kt
+            ├── rules/RulePackValidatorTest.kt
+            ├── service/SkipCoordinatorTest.kt / ClickExecutorTest.kt / ServiceRuntimeTest.kt / SkipTileServiceManifestTest.kt  # Robolectric 协调器集成/线程/运行时/磁贴 Manifest 测试
+            ├── ui/UiLogicTest.kt / SystemSettingsNavigatorTest.kt
+            ├── ui/components/RecordListBuilderTest.kt / RecordLabelsTest.kt / RecordSummaryTest.kt / WeeklySkipStatsTest.kt / RecordFilterTest.kt / RecordsCsvTest.kt
+            └── ui/DisclosureBackStackUiTest.kt / AppsStatesUiTest.kt / ComposeUiSmokeTest.kt / HomeStatsUiTest.kt / RestrictedSettingsGuideUiTest.kt / AppsCustomTextUiTest.kt / RecordsScreenUiTest.kt / SettingsBackupUiTest.kt / AppsBatchActionsUiTest.kt  # Robolectric Compose UI 测试
 ```
 
 ---
@@ -111,6 +168,7 @@ SplashSkipper/
 | compileSdk / targetSdk / minSdk | 35 / 35 / 29 |
 | Android SDK | Platform `android-35`、Build-Tools `35.0.0`（AGP 另会自动安装 34.0.0）、Platform-Tools |
 | 其他依赖 | navigation-compose 2.8.5、lifecycle 2.8.7、activity-compose 1.9.3、core-ktx 1.13.1、DataStore 1.1.1、kotlinx-coroutines 1.9.0、kotlinx-serialization-json 1.7.3、RE2/J 1.8、JUnit 4.13.2 |
+| 测试依赖 | Compose `ui-test-junit4`（BOM 2024.12.01）、`ui-test-manifest`（仅 Debug）、Robolectric 4.14.1（让 Compose UI 测试在 JVM 上运行，无需真机/模拟器）；首次运行 Robolectric 需联网下载 `android-all-instrumented`（Maven Central） |
 
 环境变量示例：
 
@@ -130,7 +188,7 @@ Windows 注意：
 在 `SplashSkipper/` 目录下（Unix 使用 `./gradlew`，Windows 使用 `gradlew.bat`）：
 
 ```bash
-# JVM 单元测试（RuleEngine / SessionTracker / 规则校验 / 预览与点击策略）
+# JVM 单元测试（RuleEngine / SessionTracker / 协调策略 / 规则校验 / 策略与记录仓库 / UI 纯逻辑 / Robolectric Compose UI 测试）
 ./gradlew :app:testDebugUnitTest
 
 # Lint
@@ -183,15 +241,30 @@ Debug 构建会自动为“开屏跳过助手”自身注入与示例 `com.examp
 
 本应用不会自动开启或绕过系统无障碍设置。
 
+### 快捷设置磁贴（可选，随时暂停/恢复）
+
+“设置 → 反馈”分组内也提供添加磁贴的提示：下拉通知栏 → 编辑快捷开关（铅笔图标）→ 把「开屏跳过助手」磁贴拖到快捷设置中。
+
+- **不是保活手段**：磁贴服务 `SkipTileService` 只在系统快捷设置面板可见/监听期间读取本地设置与服务连接状态并在点击时写一次总开关；不运行前台服务、不申请通知/悬浮窗/后台保活，也不会启动或停止无障碍服务。移除磁贴或停止监听时立即取消协程收集。
+- **不申请任何权限**：Manifest 中的 `android.permission.BIND_QUICK_SETTINGS_TILE` 是由系统持有、仅用于限定谁能绑定磁贴服务的声明（系统在绑定磁贴时校验），不会向用户弹出授权请求，也不是普通应用权限。
+- **四种状态**：
+  - 尚未同意披露 → 副标题“未设置”（未激活），点击磁贴会打开本应用主界面；
+  - 总开关已关闭 → 副标题“已暂停”（未激活）；
+  - 总开关开启且无障碍服务已连接 → 副标题“已开启”（已激活）；
+  - 总开关开启但无障碍服务未连接/未运行 → 副标题“服务未运行”（已激活，提示你去系统设置检查服务）。
+- **点击行为**：已同意时仅将总开关在开/关之间切换并持久化到本地 DataStore（与首页总开关同一数据），随后刷新磁贴；不会直接开启/关闭系统无障碍服务，也不会清除白名单、记录或同意状态。
+- **状态更新**：`onTileAdded`、`onStartListening` 读取最新状态；监听期间合并订阅设置流与服务连接状态；`onStopListening`、`onTileRemoved`、`onDestroy` 取消订阅并释放作用域，不留下监听或协程泄漏。
+- 不同厂商 ROM 的快捷设置面板编辑方式略有差异；若桌面未提供磁贴入口，不影响无障碍服务本身的使用。
+
 ---
 
 ## 6. Android 13+ 受限设置（侧载 APK）
 
-Android 13 及以上，通过浏览器/文件管理器等侧载安装的 APK 默认不能开启无障碍服务，开关可能灰显、自动弹回或提示“受限设置 / 为了安全，此设置目前不可用”。应用内“开启无障碍服务”页和“设置”页提供了文字引导：
+Android 13 及以上，通过浏览器/文件管理器等侧载安装的 APK 默认不能开启无障碍服务，开关可能灰显、自动弹回或提示“受限设置 / 为了安全，此设置目前不可用”。应用内“开启无障碍服务”页和“设置”页提供了三步文字引导，并提供“打开本应用的应用信息页”按钮（`ACTION_APPLICATION_DETAILS_SETTINGS` + `package:` URI）直达“应用信息”页；若系统无法打开该页面，会通过 Snackbar 提示手动路径“设置 → 应用 → 查看全部应用 → 开屏跳过助手”：
 
 1. 先在系统无障碍列表里尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”（必须先触发一次）。
-2. 系统设置 → 应用 → 查看全部应用 → 找到“开屏跳过助手”。
-3. 点击右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择 **允许受限设置**，并按提示验证锁屏密码（部分国产系统显示为“信任该应用”）。
+2. 点击“打开本应用的应用信息页”（或手动：系统设置 → 应用 → 查看全部应用 → 找到“开屏跳过助手”）。
+3. 在应用信息页点击右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择 **允许受限设置**，并按提示验证锁屏密码（部分国产系统显示为“信任该应用”）。
 4. 返回本应用，再次前往无障碍设置开启服务。
 
 Android 15/16 的增强确认模式流程类似。若设备开启了“高级保护模式”（Advanced Protection Mode），非无障碍工具类的无障碍服务可能被系统直接禁止或撤销，此时本应用无法工作；本应用不会尝试绕过这些限制。
@@ -213,34 +286,73 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 
 ## 8. 推荐验证流程：先用“仅识别（预览）”
 
-1. 在“应用管理”中搜索并勾选要处理的应用；**新勾选的应用默认是“仅识别（预览）”**，只识别、不点击。
-2. 保持预览模式，像平常一样打开该应用一次（有开屏广告时）。
+1. 在“应用”页搜索并勾选要处理的应用；**新勾选的应用默认是“仅识别”**（按钮文案为“仅识别 / 自动点击”，旧称“仅识别（预览）”），只识别、不点击。已选择的应用自动置顶；支持“仅看已选择”筛选和搜索清除；从系统设置返回时自动刷新列表（若读取失败显示“读取应用列表失败”和“重试”；刷新失败保留旧列表并提示“刷新失败”，刷新期间禁用刷新按钮并显示进度条）。
+2. 保持“仅识别”，像平常一样打开该应用一次（有开屏广告时）。如果该应用的界面结构始终无法读取，应用列表行内会以中性文案提示“可能不支持：界面结构无法读取”（同一应用只提示一次，并只记录一条安全中止）。
 3. 回到本应用，打开“记录”页：
-   - 出现 **仅匹配（未点击）**：说明规则识别到了候选，记录中包含规则 ID、候选类型、时间和包名；
-   - 出现 **未匹配**：说明启动窗口内未识别到符合条件的跳过按钮（可能是没有广告、按钮不在安全区域、节点不可读、被安全中止等）；
-   - 出现 **安全中止**：页面包含密码输入/敏感授权界面、根窗口包名不匹配、节点树异常/超预算、只能点击全屏广告容器等，已主动放弃。
-4. 确认多次预览结果正确后，再在应用管理中把该应用从“仅识别（预览）”切换为 **自动点击**（会弹出确认对话框；若尚无预览匹配记录会给出更强警告）。
-5. 预览结果仅在应用内“记录”页查看，不需要也不会申请通知权限。
+   - 顶部显示 **“最近 7 天”跳过统计图**（7 根柱子按每日 `CLICK_VERIFIED_GONE` 次数等比绘制，今天高亮，柱顶标非零次数，下方标星期/今天，右侧“共跳过 N 次”；无数据时显示空柱与“还没有跳过记录”；底部注明“基于最近 200 条记录统计”）；
+   - 统计图下方显示 **今日已跳过 / 累计已跳过**，下方小字为“识别次数（含预览）”；
+   - 列表上方可按结果筛选：**全部 / 已跳过 / 仅识别 / 已点击 / 未成功**（“未成功”包含点击失败、安全中止、未匹配）；没有结果的日期标题不显示，筛选后为空时可点“清除筛选”；筛选状态在切换底部标签后仍保留；顶部统计与 7 天统计图始终基于全部记录；
+   - 记录按天分组、逐条懒加载；默认显示中文结果与原因说明，**长按任意记录**可查看规则 ID、候选类型、原因代码等原始代码并复制；
+   - 出现 **仅匹配**：说明识别到了候选但没有点击，原因如“预览模式，只识别不点击”“弱规则首次识别，先确认一次”；
+   - 出现 **未匹配**：仅会在“达到扫描上限仍未确认”或“发现多个相似按钮，已放弃”时出现；正常的无广告启动、超时、切走、熄屏不再写入未匹配记录；
+   - 出现 **安全中止**：页面包含密码输入/敏感授权界面、只能点击全屏广告容器，或节点树有限重试后仍异常/超预算，已主动放弃；
+   - 出现 **点击后按钮消失**：派发 600ms 后只读复核确认原候选确实消失；若复核时 root 不可读或已切到其他应用，记录保持“点击已派发”而不会误升级。
+4. 确认多次预览结果正确后，再在应用页把该应用从“仅识别”切换为 **自动点击**（简短确认文案：“开启后，打开「应用名」出现跳过按钮时会自动点一下，每次打开最多点一次。”；尚无预览匹配记录时追加弱规则提示：“部分应用的按钮只写「跳过」两字，第一次会先记录不点击，确认一次后再自动点。”）。已完成预览匹配的弱规则应用，行内会直接出现“开启自动点击”按钮，走同一个确认弹窗。
+5. 若节点点击动作未被系统接受，应用会在 150ms 后重新扫描；只有确认同一候选位置稳定才用新坐标派发一次手势点击，总动作不超过 2 次；重扫不稳定、候选消失、超时、离开前台或熄屏会写入“点击失败（重扫后按钮位置不稳定，已放弃）”，不会循环重试。
+6. 预览结果仅在应用内“记录”页查看，不需要也不会申请通知权限。
+7. 已勾选但当前已卸载的应用会显示在“已卸载”分组，可点“移除”，且不再计入“已选择应用”数量。
 
 补充：
 - 单独的“跳过”“关闭”“×”等弱文案默认**不会**触发任何点击；只有规则包中为该 App 明确启用 `allowWeakText` 的专属规则才可能匹配，并且仍会以“弱信号 + 较低分值 + 较低阈值”评估（还必须位于安全区域、尺寸受限、上下文无危险词）。
-- 即使已切到自动点击，弱规则候选第一次被识别时也只会记录“仅匹配（原因 `WEAK_RULE_NEEDS_PREVIEW`）”并标记该应用已有弱规则预览验证记录；之后再次识别到才会执行自动点击。强规则的预览匹配不会解锁弱规则，这确保弱规则至少经过一次预览验证。
+- 即使已切到自动点击，弱规则候选第一次被识别时也只会记录“仅匹配（原因 `WEAK_RULE_NEEDS_PREVIEW`，界面显示“弱规则首次识别，先确认一次”）”并标记该应用已有弱规则预览验证记录；之后再次识别到才会执行自动点击。强规则的预览匹配不会解锁弱规则，这确保弱规则至少经过一次预览验证。即使弱规则已有预览匹配，若主 `ACTION_CLICK` 之后需要手势降级，仍要重新扫描确认位置稳定才派发手势。
 
 ---
 
 ## 9. 行为与安全设计摘要
 
-- **启动窗口**（可校准初始值）：`launchWindowMs=7000`、`scanThrottleMs=150`、`maxScans=45`、`cooldownMs>=5000`；每次会话最多执行一次点击动作，动作失败不重试。
+- **启动窗口**（可校准初始值）：`launchWindowMs=7000`、`scanThrottleMs=150`、`maxScans=45`；每次会话动作总数最多 2 次（一次主动作 + 至多一次手势降级），绝不循环连点。
+- **冷却只针对真实点击（A7）**：仅 `CLICK_ATTEMPTED` 设置 ≥5000ms 冷却（`cooldownMs` 下限 5000ms）；超时、离开前台、熄屏、中断、预览匹配、安全中止、取消选择、关闭总开关等非点击结束只设置约 800ms 的重入防抖（`NON_CLICK_REARM_DEBOUNCE_MS`，可配置）。超时后约 0.8 秒即可重新布防；点击后 5 秒内不会再次点击。
+- **扫描退避（A6）**：未发现候选时按 `150 → 150 → 300 → 600 → 1000ms` 退避（封顶 1000ms）；同包 content-changed 事件到来时重置退避；手势二次确认固定 150ms、不进入退避；`maxScans=45` 仍是硬上限。静态无广告页面 7 秒窗口内约扫描 10 次（旧实现会打满 45 次）。
+- **冷启动瞬态失败（A2）**：
+  - 窗口事件到达时若 `rootInActiveWindow` 为空或包名尚未切换，登记 `PendingArm`（600ms 截止），每 100ms 复查 root，匹配后走正常会话流程；到期静默放弃、不写记录；
+  - 会话启动 600ms 内 root 为空/包名暂不一致时每 150ms 重扫（计入扫描次数），超过后以 `TRANSIENT_FAILURE` 静默结束，绝不在错包的树上点击；
+  - 节点提取失败（超时/节点/深度/子节点超限）按 `150 → 300 → 600 → 600ms` 有界重试；仍失败按包名在进程内去重（`ServiceRuntime.unsupportedPackages`）并只写一条 `SAFE_ABORT`，应用列表行内以中性文案提示“可能不支持：界面结构无法读取”；
+  - 敏感页面、候选冲突、只能点全屏区域等确定性问题仍立即中止并写一条记录。
+- **从桌面返回重新布防（B）**：
+  - `<queries>` 除 MAIN/LAUNCHER 外仅新增 MAIN/HOME，用于解析默认桌面包名；服务启用时 `packageNames = 白名单 + 默认桌面`（去重），未启用或白名单为空时为不存在的哨兵包；
+  - 桌面包事件只作为“用户已离开”的信号：`handleWindowEvent` 收到桌面包时调用 `SessionTracker.onLeftForeground()`（结束活动会话不落库、清空 lastForeground、置 `rearmAfterBackground=true`）后立即返回，**不读取桌面 `rootInActiveWindow`、不抽取节点、不匹配规则、不写记录**；`handleContentEvent` 对桌面包同样直接忽略；
+  - 重新进入同一应用时，`windowStateChanged` 或（`onContentChanged` 返回 false 后经 root 包名确认的）`tryArmFromContent()` 可重新建立会话；同一前台且没有离开信号时仍拒绝重新布防；
+  - 服务连接后先使用哨兵过滤，收到设置后应用真实列表；设置变化或安装/卸载/变更广播触发重新解析默认桌面并刷新过滤；`updateEventPackages` 返回是否成功，失败时通过 `ServiceRuntime.filterApplyFailed` 提示“事件过滤设置失败，请在系统设置中关闭再开启无障碍服务。”；
+  - 已知限制：切到未勾选应用再返回仍收不到离开信号，可能漏跳；若系统无法解析默认桌面（返回 null）或使用不发送窗口事件的桌面，离开信号不可用，行为退回保守策略。
+- **跳过反馈 Toast（第 3 轮 A）**：
+  - 纯策略 `SkipToastPolicy` 决定提示文本：`CLICK_VERIFIED_GONE` → “已跳过「应用名」的开屏广告”；`MATCH_ONLY` 且原因 `PREVIEW_MODE` → “已识别到「应用名」的跳过按钮（仅识别，未点击）”；`MATCH_ONLY` 且原因 `WEAK_RULE_NEEDS_PREVIEW` → “已识别到「应用名」的跳过按钮，确认记录后可开启自动点击”；其余结果（`CLICK_DISPATCHED`、`NO_MATCH`、`SAFE_ABORT`、`CLICK_FAILED` 等）一律静默。预览匹配未写入新记录（重复预览）时不重复提示；
+  - 应用名仅对当前白名单内应用调用 `PackageManager` 解析标签（裁剪到 64 字符），不在白名单或解析失败时回退为包名；提示文本只含应用名与结果，不含任何屏幕文字/节点内容；
+  - 引擎线程只生成文本并通过 `SkipFeedbackNotifier` 投递到主线程 `Handler`，由主线程调用系统 `Toast.makeText(..., LENGTH_SHORT)`；投递/显示异常被 `runCatching` 吞掉，不影响点击与记录；
+  - 设置项 `skipToastEnabled` 默认 `true`，设置页“反馈”分组“跳过时显示提示”可关闭；关闭后引擎不再显示任何 Toast；状态由设置快照同步，切换无需重启服务。
+- **首页数字动效（第 3 轮 B）**：`今日已跳过`/`累计已跳过` 两个统计数字使用 `AnimatedContent`（`tween(250)` 纵向滑动 + 淡入淡出），卡片使用 `animateContentSize()` 平滑高度变化；动画使用 Compose 的 `MotionDurationScale`，系统关闭动画（动画时长缩放为 0/移除动画）时数值直接切换、不强行播放；仅 UI 表现，不改变统计口径与数据来源。
+- **应用列表“上次结果”（第 3 轮 C）**：`latestRecordsByPackage` 从 ViewModel 已有最近 ≤200 条记录中按包名取时间戳最大的一条（不额外持久化、不扫描其他应用），`appLastRecordSummary` 生成“上次：{结果} · {日期}”：`CLICK_VERIFIED_GONE` → “已跳过”、`CLICK_DISPATCHED` → “点击已派发”、`MATCH_ONLY` → “仅匹配（未点击）”、`SAFE_ABORT` → “安全中止”、`CLICK_FAILED` → “点击失败”，`NO_MATCH` 复用 `RecordLabels.reasonCodeLabel` 显示具体原因（如“启动窗口内未发现跳过按钮”“发现多个相似按钮，已放弃”），无原因码时回退“未匹配”；日期部分：今天 → `今天 HH:mm`、昨天 → `昨天 HH:mm`、更早 → `M月d日`，无记录显示“尚未记录”；`LocalDate.now()` 在每次组合时读取，不在 ViewModel 中缓存，跨天/新记录到达后自动刷新；已安装与已卸载行都显示对应摘要。
+- **受限设置一键打开应用信息页（第 3 轮 D）**：`SystemSettingsNavigator.openAppInfo` 以 `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` + `Uri.parse("package:${context.packageName}")`（`FLAG_ACTIVITY_NEW_TASK`）启动系统应用信息页并返回是否启动成功；`RestrictedSettingsGuideCard` 在开启无障碍服务页与设置页共用，展示三步流程与“打开本应用的应用信息页”按钮；启动失败（如 `ActivityNotFoundException`）时 Snackbar 提示手动路径“设置 → 应用 → 查看全部应用 → 开屏跳过助手”。该按钮只打开系统页面，不修改任何系统设置。
+- **快捷设置磁贴（第 3 轮 E）**：`TileStatePolicy.state(consentAccepted, masterEnabled, serviceConnected)` 输出四态：未同意 → 非激活“未设置”（点击打开主界面）；总开关关闭 → 非激活“已暂停”；总开关开启 + 服务已连接 → 激活“已开启”；总开关开启 + 服务未连接 → 激活“服务未运行”。`toggledMasterEnabled` 在未同意时返回 `null`（不写设置、改为打开主界面），否则返回 `!masterEnabled`；点击后调用 `SettingsRepository.setMasterEnabled` 持久化再刷新磁贴；`SkipTileService` 不绑定/不启停无障碍服务、不保活、不申请权限；`onStartListening` 合并监听设置流与 `ServiceRuntime.connected`，`onStopListening` / `onTileRemoved` 取消订阅，`onDestroy` 取消作用域；`onStartListening`/`onTileAdded` 只读取 DataStore 已缓存的最新值。Android 14+ 打开主界面使用 `startActivityAndCollapse(PendingIntent)`，旧版本使用 `startActivityAndCollapse(Intent)`。
+- **最近 7 天跳过统计图（第 4 轮 A）**：
+  - 纯函数 `buildWeeklySkipStats(records, today)`：窗口为 `today.minusDays(6)..today`（含今天，共 7 天，按时间从旧到新），`DayStat(date, weekdayLabel, verifiedCount, isToday)` 中 `weekdayLabel` 为“周一…周日”，`displayLabel` 在今天返回“今天”；只统计 `CLICK_VERIFIED_GONE`，其他结果（`MATCH_ONLY`、`CLICK_DISPATCHED`、`CLICK_FAILED`、`SAFE_ABORT`、`NO_MATCH`）不计入，窗口外与未来日期的记录被忽略，无记录的日期补 0；全部使用 `java.time.LocalDate` 运算，正确处理跨月、跨年与闰年 2 月 29 日；
+  - `WeeklySkipStats(totalVerified, maxCount, isEmpty)` 提供 7 天合计、单日最大值与空态判定；`weeklyStatsContentDescription` 生成“最近 7 天跳过统计：周三 0 次，周四 2 次，…，今天 1 次，共 5 次”；
+  - `WeeklySkipChartCard` 用 Compose `Canvas` 逐根绘制圆角柱（无图表库）：非零柱高 `max(8dp, 面积高 × count / maxCount)`，零值/空数据画 3dp 低调空柱；有数据时今天恒用主题 `primary`、其余非零柱用 `primary.copy(alpha = 0.32f)`；柱顶仅非零显示数字，柱下显示星期/今天；整个 7 柱区域用 `clearAndSetSemantics` 合并为一个无障碍节点；卡片读取的是全部最近记录（不受结果筛选影响），与“基于最近 200 条记录统计”说明一致（RecordsRepository 最多保留 200 条）。
+- **应用专属自定义识别文案（第 4 轮 B）**：
+  - 数据：`AppConfig.customTexts: List<String>` 存在 DataStore 的 `app_configs` JSON 内（旧 JSON 缺省为空列表）；`CustomTextRules` 纯校验：先 `trim`，长度 1–16 字符，禁止 ISO 控制字符，归一化后为空的不可见字符拒绝，按 `TextNormalizer.normalize` 结果去重（全角/大小写/多空格变体视为重复），每个应用最多 5 条，空列表等价于“未设置”；读取时 `sanitizeStored` 再次清洗（裁剪、丢弃非法项、去重、截断到 5 条），防止旧数据或篡改 JSON 绕过限制；
+  - 写入：`SettingsRepository.addAppCustomText / removeAppCustomText` 在 `writeMutex` + DataStore `edit {}` 原子读改写中完成并立即更新内存状态；被拒绝的输入不修改数据，持久化失败返回 `SaveFailed`（ViewModel 通过 Snackbar 提示“保存失败，请重试”）；**新增**自定义文案会把该应用的 `everMatchedInPreview` 重置为 `false`（新弱规则字面量需要重新预览确认），删除不重置；
+  - 界面：应用行右侧独立于整行开关语义的 48dp `IconButton`（`Icons.Outlined.MoreVert`，`contentDescription = "更多选项：{应用名}"`）打开应用内模态弹层（遮罩 + 居中卡片 + 返回键关闭，保持在同一窗口/组合内）：标题「{应用名}」的更多选项、说明文本、已添加项以可删除 `InputChip` 展示、输入框 + “添加”按钮；输入不合法或已满 5 条时在弹层内显示错误文本（不弹 Toast），添加/删除立即回调写入；
+  - 引擎：`SkipCoordinator.rulesFor(packageName)` 取该包的基础 `EffectiveRules`，仅对该包追加 `withCustomTexts(appConfigs[packageName].customTexts)`；每个字面量经 `TextNormalizer.normalize` 后用 RE2/J `Pattern.quote` 编译为整串匹配模式（正则元字符按字面量处理），同时匹配节点 `text` 与 `contentDescription`；命中产生 `WEAK_TEXT`（35 分）或 `WEAK_DESCRIPTION`（30 分）弱信号、`isWeak = true`，`ruleId` 为 `custom-text-1..5`（序号对应规范化去重后的顺序，**不含用户原文**）；强规则、viewId 与静态 `allowWeakText` 语义优先/保持不变，追加自定义文案不会开启 pack 的通用弱文案（“跳过/关闭/×”）；
+  - 预览门控：不改 `ActionGatePolicy`；自定义候选 `isWeak = true`，在自动点击模式下若该应用 `everMatchedInPreview = false` 仍先走 `WEAK_NEEDS_PREVIEW`——写入一条 `MATCH_ONLY(WEAK_RULE_NEEDS_PREVIEW)`（`ruleId` 如 `custom-text-1`，`candidateType` 为 `WEAK_TEXT`/`WEAK_DESCRIPTION`）并标记预览匹配，之后再次命中才会自动点击；新增自定义文案会重置该标记；
+  - 安全门槛：候选包名、可见/可用、安全区域、尺寸限制、危险词/排除词（含候选描述与有限后代上下文、父节点子树）、敏感页面中止等全部先于评分执行，与静态规则完全一致；若自定义文案本身是危险词（如“下载”）永远被否决；因全局 `minScore=65` 针对强信号设计，仅当该应用存在至少 1 条自定义文案时把该包阈值下调为 `min(CUSTOM_TEXT_MIN_SCORE=40, 原 minScore)`（只降不升）：可点击自身（35+15=50）或合规可点击父节点（35+5=40）可命中，仅能手势的弱候选（35）仍低于阈值不命中；没有自定义文案的应用阈值、弱规则开关完全不变。
+- **记录页按结果筛选（第 4 轮 C）**：
+  - 纯函数 `RecordFilter`：`全部`；`已跳过` = `CLICK_VERIFIED_GONE`；`仅识别` = `MATCH_ONLY`；`已点击` = `CLICK_DISPATCHED`；`未成功` = `CLICK_FAILED`、`SAFE_ABORT`、`NO_MATCH`；`filterRecords` 保持原有新到旧顺序；
+  - `RecordsScreen` 在“结果说明”卡片下方、列表上方渲染一行 `horizontalScroll` 的 Material3 `FilterChip`；筛选先于 `buildRecordListEntries` 执行：只对筛选结果按天分组并生成日期标题（无结果的日期不显示标题），条目 key 仍为 `day-{date}` / `record-{id}` 保持稳定、继续懒加载；`recordFilter` 用 `rememberSaveable` 保存，切换底部标签（`SaveableStateHolder` 保存/恢复）后不丢失；
+  - 总记录非空但筛选结果为空时显示“没有符合条件的记录”与“清除筛选”按钮（恢复为 `全部`）；总记录为空时仍显示原“还没有记录。先在「应用」里勾选一个应用，再打开它试试。”引导；顶部今日/累计统计、最近 7 天统计图与页脚仍基于全部记录，不随筛选变化。
 - **打开哪些事件**：`typeWindowStateChanged` 与 `typeWindowContentChanged`，`canRetrieveWindowContent`、`canPerformGestures`、`flagReportViewIds`、`flagIncludeNotImportantViews`。
-- **不配置**：截屏能力（`canTakeScreenshot`）、设备管理员、悬浮窗、使用情况访问；Manifest 不申请 `INTERNET`、`QUERY_ALL_PACKAGES`、`SYSTEM_ALERT_WINDOW`、`PACKAGE_USAGE_STATS`、通知或存储权限。APK 中唯一自动添加的权限是 AndroidX 的 `com.example.splashskipper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`（应用私有、签名级，用于 `RECEIVER_NOT_EXPORTED` 动态接收器）。
-- **事件范围**：白名单变化时通过 `setServiceInfo` 更新 `AccessibilityServiceInfo.packageNames`；白名单为空或总开关/同意关闭时设为不存在的哨兵包名。由于系统只投递白名单应用的事件，事件入口仍会再次校验白名单、总开关、同意状态与 `rootInActiveWindow` 包名。
-- **保守的前台重布防（已知限制）**：因为收不到未勾选应用（桌面、其他未勾选 App）的窗口事件，同一应用会话结束后的内部 Activity 切换不会重新布防会话。只有以下情况会重新布防：
-  1. 切换到另一个已勾选应用后再切回；
-  2. 熄屏（`ACTION_SCREEN_OFF`）后再次进入；
-  3. 服务/引擎重新启用后从非勾选前台进入。
-  因此“去桌面/未勾选应用后再回来”的重复启动可能**漏跳**——这是有意选择“宁可漏跳，不误点”的结果。
-- **会话触发**：仅在白名单 App 的 `windowStateChanged` 且 `rootInActiveWindow` 包名等于目标包名时创建会话；同一 App 内部 Activity 切换不重启、不延长窗口；系统弹窗（无启动入口的系统包）、通知栏、输入法、锁屏不会触发点击；分屏/小窗因窗口非全屏会安全中止。
-- **节点提取**（`NodeExtractor`）：最大 800 节点、最大深度 25、单次 50ms 预算、每节点最多 64 个子节点；任何超限/异常返回失败，整次会话安全中止，不崩溃、不点击。提取与规则计算在独立 `HandlerThread` 上执行，主线程只做轻量事件转发和点击派发。
+- **不配置**：截屏能力（`canTakeScreenshot`）、设备管理员、悬浮窗、使用情况访问；Manifest 不申请 `INTERNET`、`QUERY_ALL_PACKAGES`、`SYSTEM_ALERT_WINDOW`、`PACKAGE_USAGE_STATS`、通知或存储权限。APK 中唯一自动添加的 `<uses-permission>` 是 AndroidX 的 `com.example.splashskipper.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`（应用私有、签名级，用于 `RECEIVER_NOT_EXPORTED` 动态接收器）；`SkipTileService` 仅在 `<service>` 上声明系统持有的 `android.permission.BIND_QUICK_SETTINGS_TILE`（由系统在绑定磁贴时校验，不向用户申请权限）。Debug 构建额外合并 `ui-test-manifest` 的测试宿主 Activity（仅用于 JVM Compose UI 测试，不新增任何权限）。
+- **事件范围**：通过 `setServiceInfo` 更新 `AccessibilityServiceInfo.packageNames`；事件入口仍会再次校验白名单、总开关、同意状态与 `rootInActiveWindow` 包名。不读取非白名单应用的界面内容，桌面包只识别窗口事件本身。
+- **会话触发**：白名单 App 的窗口事件且 root 包名等于目标包名，或离开后重新进入时的 content 事件（root 包名等于目标包名且 tracker 接受）时创建会话；同一 App 内部 Activity 切换不重启、不延长窗口；系统弹窗（无启动入口的系统包）、通知栏、输入法、锁屏不会触发点击；分屏/小窗因窗口非全屏会安全中止。
+- **节点提取**（`NodeExtractor`）：最大 800 节点、最大深度 25、单次 50ms 预算、每节点最多 64 个子节点；超限/异常返回失败并进入上述有限重试，不崩溃、不点击。提取与规则计算在独立 `HandlerThread` 上执行，主线程只做轻量事件转发、点击派发与 `setServiceInfo` 应用。
 - **硬门槛**（先于评分，不能被高分覆盖）：
   - 候选包名必须等于目标包名；可见且可用；
   - 中心点位于安全区域（归一化 `left=0.5, top=0.0, right=1.0, bottom=0.3`，可通过规则调整）；
@@ -253,21 +365,36 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
   - `跳过广告`、`跳过开屏广告`、`跳过启动广告`；
   - `跳过 3`、`跳过 3s`、`跳过 3 秒`、`跳过（3）`、`跳过广告 3s`（数字 1–30）；
   - `3s 跳过`、`3 秒跳过`、`3s 跳过广告`；
-  - `Skip Ad`、`Skip Ad 3s`。
-  - **不匹配**单独的“跳过”“关闭”“×”、`立即跳过`、`跳过引导`、`跳过 3 步` 等。
-- **点击出口顺序**（`RuleEngine` + `ClickExecutor` + `ClickAttemptPlanner`）：
-  1. 候选自身可点击 → `ACTION_CLICK`；
-  2. 否则向上最多 3 层寻找合规可点击父节点（面积 ≤20% 屏幕、中心在安全区域、bounds 包含候选中心、上下文无危险词）→ 父节点 `ACTION_CLICK`；
-  3. 若没有任何可点击祖先且候选区域已确认在屏幕内与安全区域 → 仅在连续两次扫描位置稳定后，对候选中心 `dispatchGesture`；
-  4. 若存在可点击祖先但不合规（过大/在安全区域外/含危险词）→ 放弃且不做手势；若该可点击祖先覆盖全屏广告区域 → 整次会话安全中止（`ONLY_FULLSCREEN_CLICKABLE`）。
-  - 动作链最多 2 次尝试（首选 + 最多一次安全降级），每种方式最多一次，绝不循环连点；手势异步回调未完成前不会再次派发；`ClickExecutor` 在手势派发前再次检查屏幕边界与安全区域。
-- **结果记录**：
+  - `Skip Ad`、`Skip Ad 3s`；
+  - 第 3 轮追加的保守变体：`跳过广告` 前可加空格/全角空格与“开屏/启动”限定，并可带括号或不带括号的 1–30 倒计时，例如 `跳过 广告`、`跳过 开屏 广告`、`跳过广告（5s）`、`跳过广告 5`、`跳过广告(5秒)`；`跳过此/本广告`、`跳过此/本开屏广告`、`跳过此/本启动广告`；倒计时在前的 `跳过 5s 广告`、`跳过5秒广告`、`跳过 5s 开屏广告`；`Skip Ad` 后可带 `›`/`»`/`>`/`→`（如 `Skip Ad ›`）；以及 `Skip` 后直接跟 `>`/`›`/`»`/`→`（如 `Skip>`、`Skip ›`）。
+  - **不匹配**单独的“跳过”“关闭”“×”、`立即跳过`、`跳过引导`、`跳过 3 步`，以及 `Skip`、`Skip it`、`Skip > now`、`跳过广告。`、`跳过广告 0/31`、`跳过 0s/31s`、`跳过 100s 广告`、`跳过 广告领取`、`SKIP AD 99` 等模糊或带额外文字的文案（全部有测试固定）。
+- **点击出口与手势降级**（`RuleEngine` + `ClickAttemptPlanner` + `ClickExecutor` + `SessionTracker`，A8）：
+  1. 候选自身可点击 → 本次请求只规划 `ACTION_CLICK`（自身）；
+  2. 否则向上最多 3 层寻找合规可点击父节点（面积 ≤20% 屏幕、中心在安全区域、bounds 包含候选中心、上下文无危险词）→ 本次请求只规划父节点 `ACTION_CLICK`；
+  3. 若没有任何可点击祖先（`ClickOutlet.Gesture`）且允许手势且候选连续两次扫描位置稳定 → 对候选中心 `dispatchGesture`；
+  4. 若主 `ACTION_CLICK` 返回 false 且允许手势兜底：不写失败记录、不结束会话，登记“待重新确认”，150ms 后重扫一次；只有同一规则、同一候选类型、bounds 在容差内稳定时才用**新扫描得到的坐标**派发一次手势（`ClickPhase.GESTURE_DOWNGRADE`）；不稳定、候选消失、重扫被中止、超时、离开前台或熄屏时写入一次 `CLICK_FAILED(GESTURE_NOT_CONFIRMED)` 并结束会话；
+  5. 每会话动作总数硬上限 2：`SessionTracker` 记录 `clickAttempted / actionAttempts / gestureFallbackAllowed / gestureAttempted`，允许兜底后必须至少完成一次新扫描才可标记手势，绝无第三次动作；
+  6. 手势结果异步等待回调（`GestureOutcomePolicy`）：`onCompleted` → 已派发；`onCancelled` → 未派发 `GESTURE_CANCELLED`；`dispatchGesture` 被拒绝 → 未派发 `GESTURE_REJECTED`；800ms 有界超时未回调 → 按“已派发、结果未知”保持 `CLICK_DISPATCHED`；
+  7. 若存在可点击祖先但不合规（过大/在安全区域外/含危险词）→ 放弃且不做手势；若该可点击祖先覆盖全屏广告区域 → 整次会话安全中止（`ONLY_FULLSCREEN_CLICKABLE`）；手势派发前再次检查屏幕边界与安全区域，并释放节点引用。
+- **点击执行线程与结果看门狗（第 2 轮加固）**：
+  - `ClickExecutor` 被注入协调器的**引擎 Handler**：`ACTION_CLICK`（`AccessibilityNodeInfo.performAction`）与 `dispatchGesture` 都直接在引擎线程执行，手势回调与 800ms 超时也投递到引擎线程；主线程只接收系统无障碍事件，不再执行任何点击/手势跨进程 Binder 调用。`ClickExecutor` 的 `gestureInFlight/gestureToken` 等内部状态只在引擎线程访问。
+  - 每次点击请求带递增 `clickToken` 与在途信息；结果回调通过 `MSG_CLICK_OUTCOME` 回到同一引擎消息队列串行处理（避免重入）。开始点击时同时布置 `CLICK_RESULT_WATCHDOG_MS = 3000ms`（`SkipCoordinator` 构造参数可配置）看门狗：若在时限内没有收到回调（或点击执行器调用抛出异常），看门狗复位 `clickInFlight` 与在途信息、结束该会话（`EndReason.CLICK_ATTEMPTED`，进入 ≥5s 点击冷却）并写入唯一一条 `CLICK_FAILED(CLICK_RESULT_UNKNOWN)`（界面中文“未收到点击结果，已超时放弃”）；之后的迟到/重复结果按 token 识别为过期结果，只在其记录尚未写入时补写，绝不复位新会话的在途点击状态、不取消新会话调度、不重复写记录，引擎必然恢复可扫描与可点击状态。
+- **点击后复核（A4）**：派发 600ms 后做一次只读检查；只有 root 非空、包名等于目标应用、提取成功、并且评测确认原候选消失（`NO_CANDIDATE`，或候选规则/类型/区域已不同；容差 `max(gestureTolerancePx, 8dp)`）时，才把记录升级为 `CLICK_VERIFIED_GONE`；root 为空、切到其他应用、提取失败、异常、候选仍在均保持 `CLICK_DISPATCHED`。复核不点击、不重调度。
+- **结果记录与降噪（A1/A3/A5）**：
   - `仅匹配`（预览，或弱规则待预览验证）
   - `点击已派发`（系统接受动作，不代表广告已消失）
-  - `点击后按钮消失`（点击派发 600ms 后做一次只读复核，不再发现同一候选时更新记录）
-  - `未匹配`（窗口超时/最大扫描次数/离开前台/熄屏/同分冲突）
-  - `安全中止`（根包名不匹配/敏感页面/节点树超限或异常/只能点全屏可点击区域/无法确认点击区域）
-  - `点击失败`（ACTION_CLICK 返回 false 且无可用降级，或手势被系统拒绝）
+  - `点击后按钮消失`（复核确认原候选消失后才升级；无法确认时保持“点击已派发”）
+  - `未匹配`（仅 `MAX_SCANS_REACHED` 与 `AMBIGUOUS_TARGETS`；超时/离开前台/熄屏/中断/关闭总开关/取消选择/瞬态失败不再写入）
+  - `安全中止`（敏感页面/只能点全屏可点击区域/无法确认点击区域/界面结构异常且有限重试耗尽；提取失败按包名进程内去重只写一次）
+  - `点击失败`（ACTION_CLICK 返回 false 且无可用降级、手势被取消/拒绝、重扫后位置不稳定、控件失效、点击结果看门狗超时 `CLICK_RESULT_UNKNOWN` 等，带对应原因码）
+  - 时间戳统一来自墙上时钟（`RecordFactory`），会话定时仍使用 `uptimeMillis`；每个会话最多写一条结果记录；
+  - 跨会话竞态隔离：迟到结果先调用 `tracker.endSession(sessionId, …)`，仅当返回非空（确实结束了同 ID 的当前会话）时才取消扫描/超时消息并清理 lastObservation；`SessionMessagePolicy` 保证旧会话迟到结果不会取消新会话调度；复核消息带 `sessionId` 且互不取消。
+- **数据层并发与持久化（第 2 轮加固）**：
+  - `SettingsRepository` 每次写入都在 DataStore `edit {}` 事务内做原子读改写（解析当前 prefs → 只改目标字段 → 写回），并由仓库内 `Mutex` 按调用顺序串行化写入与乐观内存状态更新；引擎线程的 `enqueueMarkPreviewMatched` 与 UI 的 `setAppAutoClick`/`setAppSelected` 并发时不会互相覆盖；
+  - `todayVerified/totalVerified`、`todayTriggers/totalTriggers` 与 `today_date` 均持久化在本地 DataStore 中，进程被杀重启后从磁盘恢复；记录列表保留最新 200 条，淘汰最旧记录只影响 `records` 列表，不会回退累计/当日计数；跨天时首次写入会重置当日已跳过与识别计数；
+  - 记录写入失败提示在进程内按“失败连续段”去重（首次失败触发一次，之后持续失败不重复提示，任意一次成功写入后复位）；进程重启后状态从零开始，新进程首次写入失败会再次提示一次。
+- **统计口径**：`todayVerified / totalVerified` 在新增 `CLICK_VERIFIED_GONE` 或由其他状态升级时各 +1（重复写入同一结果不重复计数），跨天自动重置当日值，`clearAll` 全部归零；`todayTriggers / totalTriggers` 仍统计识别次数（含预览与点击尝试）。
+- **服务生命周期（第 2 轮加固）**：`onServiceConnected` 幂等：先释放任何旧的协调器/设置收集 Job/屏幕与包变化 Receiver，复位 `ServiceRuntime.filterApplyFailed`，用哨兵包初始化事件过滤，收到首个设置快照后经 `applyServiceInfo` 应用真实过滤（成功清除失败标记，失败置位）；`onInterrupt` 结束当前会话；`onUnbind`/`onDestroy` 停止协调器、注销 Receiver 并调用 `ServiceRuntime.onDisconnected` 复位 `connected` 与 `filterApplyFailed`，因此用户按提示在系统设置关闭再开启服务后，失败提示会自动消失而不会卡住。
 - **空闲停止扫描**：没有会话时不创建任何定时器/轮询/Alarm；仅被动接收窗口事件并做 O(1) 判断。`onInterrupt`、`onUnbind`、`onDestroy` 以及关闭总开关时会移除全部待处理任务并结束会话。
 - **不长期持有节点/窗口/Activity**：`SkipCoordinator` 不保存 `AccessibilityNodeInfo`、窗口或 Activity；节点引用只在单次扫描与点击期间存在，预览/拒绝/点击结束后立即清空；`ServiceRuntime` 仅持有服务的 `WeakReference`。
 
@@ -285,6 +412,7 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 - 任何不合法规则（JSON 损坏、数值越界、非法正则等）都会使 `RuleRepository` 安全回退到内置保守规则 `fallback-1`（禁用弱规则、无 viewId、无 App 覆盖），不会崩溃。
 - 规则仅包含数据：模式、字面量、归一化区域与数值/布尔；**不支持脚本、URL、Shell、反射表达式或任意代码**，也没有远程更新/签名规则包（留到后续版本）。
 - 规则优先级：全局安全门槛（不可关闭）→ App 专属覆盖（`com.example.fixture` 仅为示例，不是任何真实第三方 App 的已验证规则；Debug 构建把该覆盖复制给本应用自身以测试内置模拟页）→ 通用规则。App 覆盖是追加/收紧，不会移除全局危险词。
+- **应用自定义文案不属于 `rules.json`**：它们来自本地 DataStore 的每应用配置（`AppConfig.customTexts`，最多 5 条 × 1–16 字符），不会写入规则包、不参与 `RulePackValidator` 校验，也不影响 `fallback-1` 回退；运行时由 `EffectiveRules.withCustomTexts` 归一化后用 RE2/J `Pattern.quote` 编译为**弱规则字面量**（整串匹配、无通配/脚本/远程更新），只对配置的应用生效，`ruleId` 为 `custom-text-N` 不含原文；危险词/排除词、安全区域、尺寸与敏感页面门槛始终先于自定义文案生效，预览确认门控沿用 `ActionGatePolicy`。
 
 ---
 
@@ -292,20 +420,40 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 
 只保存在本机应用私有 DataStore 中：
 
-- 是否同意无障碍披露、披露版本、同意时间；
-- 总开关、已勾选应用白名单、每个应用“仅识别（预览）/自动点击”设置、是否已有预览匹配记录；
+- 是否同意无障碍披露（当前披露版本 `DISCLOSURE_VERSION = 2`）、披露版本、同意时间；版本低于 2 的旧同意视为需要重新同意（保留应用白名单与处理记录）；
+- 总开关、跳过时是否显示提示（`skip_toast_enabled`，默认开启）、已勾选应用白名单、每个应用“仅识别 / 自动点击”设置、是否已有预览匹配记录，以及每个应用用户自行添加的**自定义识别文案**（`customTexts`，最多 5 条 × 1–16 字符，原样保存在本机 `app_configs` JSON 中）；
 - 规则版本号；
-- 最近最多 **200 条**处理记录：时间、包名、结果状态、规则 ID、候选类型、原因代码；
-- 今日触发次数、累计触发次数（“触发”= 仅匹配/点击已派发/点击后按钮消失/点击失败，不等于广告一定消失）。
+- 最近最多 **200 条**处理记录：时间（墙上时钟 Unix 毫秒）、包名、结果状态、规则 ID、候选类型、原因代码；旧版本写入的错误时间戳（单调时钟值，早于 2020-01-01）在解析时自动过滤丢弃；
+- 今日/累计识别次数（原“今日/累计触发次数”，= 仅匹配/点击已派发/点击后按钮消失/点击失败）与今日/累计已跳过次数（`CLICK_VERIFIED_GONE`，新增或升级时计数且不重复计数）。
 
-**不保存**：完整界面文字、contentDescription 原文、截图、完整节点树、密码/输入内容、设备标识符、浏览历史。节点文字仅在内存中归一化并用于单次扫描，扫描结束即丢弃；Debug 日志只输出短代码，不输出节点内容。
+**不保存**：完整界面文字、contentDescription 原文、截图、完整节点树、密码/输入内容、设备标识符、浏览历史。节点文字仅在内存中归一化并用于单次扫描，扫描结束即丢弃；Debug 日志只输出短代码，不输出节点内容。默认桌面只提供窗口切换事件作为“已离开”信号，不读取桌面界面内容。
+
+**第 3 轮新增功能的本地数据边界**：
+
+- 跳过反馈 Toast 只显示“应用名 + 结果类型”（如“已跳过「某应用」的开屏广告”），**不包含任何屏幕文字、按钮文字、节点内容或页面信息**；应用名只对白名单应用查询 `PackageManager` 标签，不查询、不记录其他应用信息；
+- 首页数字动效、应用列表“上次结果”只读取本地已有的计数与最近 200 条记录，不产生新的持久化字段，不联网；
+- 受限设置引导按钮只发送打开本应用自身应用信息页的系统 Intent，不携带其他数据；
+- 快捷设置磁贴只读取本地 DataStore 设置与进程内的服务连接状态，不读取任何界面内容、不收集设备信息；点击只写入本地总开关。
+
+**第 4 轮新增功能的本地数据边界**：
+
+- 自定义识别文案由用户主动输入并只保存在本机 DataStore 的 `app_configs` 中（不联网、不上传、不写入 `rules.json`）；仅在内存中归一化后用于匹配该应用的界面节点，节点原文仍不落盘；记录中的 `ruleId` 只写 `custom-text-N` 不含用户原文，Toast（“已识别到「应用名」的跳过按钮…”）也不包含自定义文案或任何界面文字；
+- “最近 7 天”统计图与记录筛选完全由本地已有的最近 ≤200 条记录与计数派生，不新增持久化字段、不联网、不读取其他应用数据；
+- 应用“更多选项”弹层仅在应用内显示用户自己填写的内容，输入校验提示不弹 Toast，关闭后不保留输入草稿（仅已在 DataStore 保存的文案保留）。
+
+**第 5 轮新增功能的本地数据边界**：
+
+- **设置导出文件**由用户通过系统文件选择器（SAF `CreateDocument`）主动保存到用户选择的位置，**只包含**：`format`（`splash-skipper-settings`）、`version`（1）、`masterEnabled`、`skipToastEnabled`、`apps`（每个包的 `selected`、`autoClick`、`everMatchedInPreview`、`customTexts`，其中自定义文案是用户自行填写并已在本地保存的内容）；**不包含**披露同意状态/同意版本/同意时间、引导与服务确认标记、规则版本、处理记录、任何统计计数、设备标识符或屏幕/节点内容；导入只覆盖总开关、提示开关与 `apps`，不读取也不修改同意状态与记录，并在内存中把 `everMatchedInPreview` 一律重置为 false；文件读写仅通过 SAF 返回的 URI 进行，应用不申请任何存储权限；
+- **记录 CSV 导出文件**由用户通过 SAF `CreateDocument("text/csv")` 主动保存，**只包含记录本身已有的六个字段**：时间（本地 `yyyy-MM-dd HH:mm:ss`）、包名、结果（中文标签）、候选类型（中文标签或空）、规则 ID（已有规则 ID 或 `custom-text-N`，不含自定义文案原文）、原因代码；不含屏幕原文、contentDescription、截图、节点树、设备信息，也不含设置、同意状态或统计计数；UTF-8 编码并在写入时添加 BOM；不申请存储权限；
+- **批量操作**只修改本地 DataStore 中应用配置的 `selected` / `autoClick`：`全选（仅识别）` 与 `全部设为仅识别` 保留自定义文案与 `everMatchedInPreview`，`清空选择` 也不删除自定义文案、预览标记、处理记录或同意状态；不向任何外部组件发送数据。
 
 `allowBackup=false`、`fullBackupContent=false`，并提供 `data_extraction_rules.xml` 排除云备份与设备间迁移。应用不申请 `INTERNET` 权限，不存在任何上传路径。
 
 用户可在“设置”中：
-- **撤回同意并关闭服务**：撤销同意、关闭总开关、调用 `disableSelf()` 请求关闭无障碍服务（不会自动删除记录）；
-- **关闭无障碍服务**：调用系统 `disableSelf()`，重新使用需用户在系统设置中手动开启；
-- **清除本地记录**：删除全部记录并把今日/累计触发次数归零；
+- **撤回同意并关闭服务**：撤销同意、关闭总开关，等待本地写入确认（最多 2 秒）后才调用 `disableSelf()` 请求关闭无障碍服务；界面仅在持久化成功后提示结果（服务未连接时提示手动关闭并提供“打开无障碍设置”动作），写入失败会留在对话框内提示“撤回失败，请重试”；不会自动删除记录；
+- **关闭无障碍服务**：调用系统 `disableSelf()` 并在约 500ms 后重新查询系统授权状态，结果通过 Snackbar 提示；重新使用需用户在系统设置中手动开启；
+- **清除本地记录**：删除全部记录并把今日/累计 已跳过 与 识别 次数归零；
+- 所有设置写入失败时通过 Snackbar 提示“保存失败，请重试”；记录写入失败只提示一次（不重复弹窗）；
 - 在系统中直接关闭无障碍服务或卸载应用也会停止全部处理。
 
 ---
@@ -316,51 +464,93 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
    - 支持：跳过按钮为独立节点/可点击小容器，文案为强规则形式，或有经过验证的 App 专属规则（含 viewId、弱文案等）。
    - 不支持：Canvas/SurfaceView/自绘/纯图片/游戏引擎开屏；不暴露节点的 WebView；没有跳过按钮；必须看完倒计时才出现或超过 7 秒窗口；需要长按/滑动/摇一摇；信息流、插屏、激励视频、网页广告；开屏之后的弹窗广告。
 2. **已知漏跳场景**：
-   - 从桌面或未勾选应用返回同一应用时，因只接收白名单包事件，无法可靠感知离开，采用保守策略不重新布防（详见第 9 节）；
+   - 从桌面返回同一应用已通过默认桌面离开信号支持重新识别（该信号只使用桌面的窗口切换事件，不读取桌面内容）；但**切到未勾选的应用再返回时**收不到离开信号，仍采用保守策略不重新布防，可能漏跳；若系统无法解析默认桌面或桌面不发送窗口事件，同样可能漏跳；
+   - 离开应用后不足约 0.8 秒的重入防抖时间、或点击后 5 秒冷却期内重新打开同一应用时，本次不会重新布防；
+   - **从已勾选应用 A 切到另一个已勾选应用 B，再在 A 因 `LEFT_FOREGROUND` 结束后的约 0.8 秒重入防抖内切回 A**：A 处于防抖冷却中被拒绝，本次不会重新布防，且前台基线已被置为 A，A 之后的内部切换也不会再布防；需要再次离开（回桌面或切到其他已勾选应用）并等待防抖结束后再进入；
    - 跳过按钮不在默认安全区域（右上 `x≥0.5, y≤0.3`）、尺寸过小/过大、或被状态栏等更高层窗口遮挡时不会点击；
    - 目标 App 改版或广告 SDK 更换控件结构后可能失效；
-   - 会话启动后超过 800 节点 / 25 层 / 50ms 的界面按“节点树异常”安全中止；
-   - 勾选的应用在冷启动时如果 `rootInActiveWindow` 尚未切换为目标包名，该次窗口事件会被忽略（后续窗口事件仍可重新触发，但可能错过早期时机）。
+   - 界面结构超过 800 节点 / 25 层 / 50ms 时会先有限重试（150→300→600→600ms），仍失败则结束该次会话并写入一次“安全中止”；同一应用之后只提示“可能不支持”，不再重复记录；
+   - 勾选的应用在冷启动时若 `rootInActiveWindow` 超过约 600ms 仍未切换到目标包名，该次窗口事件会静默放弃（不写记录）；会话启动 600ms 内 root 仍为空/包名不一致时也会静默结束该次会话。`PendingArm` 到期后若同包 `content-changed` 事件到来且此时 `rootInActiveWindow` 已是目标包，会经 `tryArmFromContent` 尝试布防：此前有离开信号（如来自默认桌面）或前台基线为空时可以重新布防；若 tracker 仍认为该包处于同一前台且没有离开信号（例如该应用已在内部 Activity 切换），则继续保持不布防；
+   - 默认桌面的内部窗口切换（抽屉、文件夹、搜索等）只会反复标记“已离开”，不会读取 root、扫描或写记录，也不影响之后重新打开应用时的布防；
+   - 节点点击返回 false 后需要重新扫描确认候选位置稳定才做手势降级；若重扫时按钮位置变化、候选消失或页面跳转，会写入 `CLICK_FAILED(GESTURE_NOT_CONFIRMED)` 并放弃，绝不基于旧坐标点击；
+   - 点击结果看门狗（默认 3 秒）超时后，本次点击结果无法得知，会结束会话并记录 `CLICK_FAILED(CLICK_RESULT_UNKNOWN)`，随后需等待 ≥5 秒点击冷却才能再次布防；迟到或重复的点击结果不会改写已写入的记录。
 3. **不会绕过**：倒计时、登录/注册/实名、付费、DRM、系统权限弹窗、锁屏、输入法、通知栏均不处理；遇到密码或敏感授权页面直接中止会话。
 4. **Debug 模拟页**（`FixtureActivity`）只是本应用 Debug 构建内的测试界面，**不是**任何真实第三方 App 已适配的证明；Release 不含该页面与 Debug 测试规则。
 5. **平台限制**：Android 13+ 侧载受限设置、Android 15/16 增强确认模式、Android 17 高级保护模式（可能禁用非无障碍工具类无障碍服务）以及其他厂商策略都无法绕过；部分 ROM 或系统版本可能使本服务无法开启或随时被停止。
 6. 不包含远程规则更新、签名规则包、OCR、截屏识屏、云端大模型；这些属于后续版本评估内容。
+7. **跳过提示 Toast 的可见性**：设置为系统 `Toast.LENGTH_SHORT`（主线程调用），显示与否受系统通知/勿扰/Toast 队列策略、厂商 ROM 以及全屏/游戏场景影响；本应用不申请通知权限、不使用前台通知或悬浮窗。Toast 未出现不代表没有识别或点击，实际结果以“记录”页为准；Toast 内容只含应用名与结果类型。
+8. **首页数字动效**：动画时长 250ms，遵循系统动画时长缩放/移除动画设置；关闭动画时数字直接更新。动画只影响视觉呈现，统计数值与记录写入时机不变。
+9. **快捷设置磁贴**：需要在系统快捷设置编辑器（下拉通知栏 → 编辑/铅笔）中手动添加；部分 ROM 可能不展示第三方磁贴或编辑方式不同。磁贴只读取并切换总开关，不会启动、重启或修复无障碍服务；显示“服务未运行”时需到系统设置检查服务。磁贴“已开启/服务未运行”依赖进程内 `ServiceRuntime.connected` 与本地设置流，若系统未及时回调磁贴监听，显示可能短暂滞后；点击后的总开关写入为异步，极慢存储下磁贴刷新可能稍有延迟。
+10. **强文案变体规则的覆盖范围**：第 3 轮新增的 6 条 `strongText` 只是保守的格式化变体（可选空格/全角空格、`开屏/启动` 限定、`此/本`、1–30 倒计时及括号、`›/»/>/→` 箭头），不是语义理解；仍不匹配只写“跳过/关闭/×/Skip”的弱文案、带其他文字（如 `Skip > now`、`跳过广告。`、`跳过 广告领取`）或超出 1–30 的倒计时。各厂商广告 SDK 文案各不相同，无法保证覆盖；新增变体不放宽 `minScore`、安全区域、尺寸与危险词门槛。
+11. **应用自定义识别文案的边界**：它只是“整串字面量匹配”（归一化后），不是语义/模糊/子串匹配——按钮文案必须与用户填写的文字完全一致（仅忽略全半角、大小写、首尾空白与连续空白差异），带额外文字不会命中；最多 5 条、每条 1–16 字符，不支持正则/通配/变量；只匹配该应用的 `text` 与 `contentDescription`；仍必须满足安全区域、尺寸限制、可见可用、非敏感页面、上下文无危险词/排除词等全部硬门槛，用户填写的危险词（如“下载”）会被否决；自定义规则是弱规则，自动点击前必须完成一次「仅识别」预览匹配（首次命中记录 `MATCH_ONLY(WEAK_RULE_NEEDS_PREVIEW)`，`ruleId` 为 `custom-text-N`），新增文案会重置该应用的预览确认标记；由于阈值下调到 40，仅能通过手势点击（无任何可点击自身/父节点，弱信号 35 分）的自定义文案候选不会命中；预览确认标记按应用记录而非按单条文案记录，一旦该应用完成过预览匹配，其余同应用自定义文案也会被视为已确认（沿用现有 `everMatchedInPreview` 语义）；修改/删除文案不会删除历史记录；按钮结构无法读取、WebView/自绘等不支持场景仍不支持。
+12. **最近 7 天统计图与筛选的口径**：图表只统计本机保留的最近 ≤200 条记录中的 `CLICK_VERIFIED_GONE`，更早被淘汰的记录或清除记录后不计入；只按本机时区自然日划分，不跨设备同步；记录筛选只影响列表显示，不改变顶部统计、7 天统计图或页脚；筛选状态仅在当前页面生命周期/进程重建可保存范围内保留（`rememberSaveable`），卸载或清除应用数据后丢失。
+13. **自定义文案设置入口的交互**：更多选项弹层采用应用内模态遮罩卡片（非系统 `AlertDialog` 窗口），以便保持在应用列表同一组合/窗口内；返回键或点击遮罩关闭，输入草稿与未提交错误提示不保存；写入失败时通过 Snackbar 提示“保存失败，请重试”，弹层内不会假装已添加。
+14. **设置备份与恢复的边界**：导入确认后会**整体覆盖**当前的总开关、提示开关与全部应用配置（文件中没有的现有应用配置会被移除；文件中包含但当前未安装/已卸载的包会保留在本地配置中）；**导入会重置所有应用的 `everMatchedInPreview` 为 false**，因此导入后强规则仍可按原模式自动点击，但弱规则（包括自定义文案）首次识别只会记录 `WEAK_RULE_NEEDS_PREVIEW`，必须重新完成一次「仅识别」预览确认后才会自动点击；导入不包含也不修改同意状态、引导/服务确认标记、规则版本、记录与计数，若当前本机尚未同意披露（或旧同意需重新同意），即使备份中 `masterEnabled=true`，引擎仍不会处理任何应用，直到在本机重新同意；备份格式 `version` 只接受 1，未知字段、缺失字段、用字符串冒充数字/布尔、非法包名、超过 500 个应用、超过 256KB、超过 5 条或超过 16 字符/含控制字符/重复的自定义文案都会被整体拒绝且不做任何修改；备份文件未加密、未签名，只包含本应用选择与设置，请用户自行妥善保管导出文件；导出/导入/CSV 写入失败分别通过 Snackbar 提示“导出失败，请重试”/“保存失败，请重试”，读取失败提示“读取文件失败，请重试”。
+15. **记录 CSV 导出的边界**：导出的是点击导出时本机保留的最近 ≤200 条记录快照（按时间戳倒序、相同时间保持原有顺序；不含更早被 200 条上限淘汰或已被“清除本地记录”删除的记录，也不包含累计/当日计数）；空记录时只导出表头行；结果与候选类型为现有中文标签，规则 ID 与原因代码为原始代码（可能为空）；标准为 RFC 4180 转义、每行以 `\r\n` 结尾、写入时加 UTF-8 BOM（纯函数 `buildRecordsCsv` 不含 BOM）；导出文件由系统文件选择器选择保存位置，文件名建议为 `SplashSkipper-records-YYYYMMDD.csv`，用户可在选择器中改名；不申请存储权限；CSV 内容不含任何屏幕原文/节点树/设备信息。
+16. **应用列表批量操作的边界**：`全选（仅识别）` 只作用于当前可启动应用列表（`MAIN/LAUNCHER` 查询结果），会把其中所有应用（包括原本处于自动点击的应用）一次性设为已勾选且仅识别；已卸载但此前已勾选的条目不在可启动列表中，保持原状并继续显示在“已卸载”分组；`全部设为仅识别` 关闭所有已选择应用的自动点击，但保留选择状态、自定义文案与 `everMatchedInPreview`（重新开启自动点击时无需重新预览）；`清空选择` 取消所有已选择应用（含已卸载条目）并停止处理，不删除记录、自定义文案或预览标记；三项操作均为单次 DataStore `edit {}` 原子写入，写入失败时状态不变并提示“保存失败，请重试”；应用列表处于加载中、出错（包括刷新失败但保留旧列表）或为空时三个按钮不可用；若应用列表尚未加载完成，`全选（仅识别）` 不会选中任何应用。
 
 ---
 
-## 13. 测试覆盖概览（JVM 单元测试）
+## 13. 测试覆盖概览（JVM 单元测试 + Robolectric Compose UI 测试）
 
-`app/src/test` 共 52 个测试（47 + 新增 5 个策略测试），全部为纯 JVM，不依赖模拟器：
+`app/src/test` 共 **189** 个测试，全部在 JVM 上运行，不需要模拟器或真机（Robolectric 4.14.1 + `androidx.compose.ui:ui-test-junit4` 驱动 Compose UI 测试、真实 `SkipCoordinator` 协调器集成测试、`ShadowToast` 提示集成测试与线程测试；设置备份/CSV/批量操作的纯函数与仓库原子写入测试同样在 JVM 上运行）：
 
-- `RuleEngineTest`（17）
-  - 强文本变体（跳过广告 / 跳过 3 / 跳过 3s / 跳过 3 秒 / 3s 跳过 / 3 秒 跳过 / 括号 / 英文等）命中；
-  - 不过度匹配（立即跳过、跳过引导、跳过 3 步、跳过 0s/31s 等）；
-  - 单独“跳过”“关闭”“×”默认不点击；`com.example.fixture` 专属规则允许弱文案且标记 `isWeak`；
-  - 不可见/禁用/错误包名不点击；全屏、过大、过小、安全区域外不点击；
-  - 危险词作用于候选自身/子节点/父节点子树；页面其他位置“立即下载/立即体验”不影响真正的“跳过广告”按钮；
-  - 密码框、敏感授权文案、根包名不匹配、空树 → 安全中止；
-  - 同分多候选不点击，唯一高分才点击；
-  - 父节点出口需合规；全屏可点击祖先 → 会话中止；非全屏但过大的可点击祖先不做手势；
-  - 无任何可点击祖先时手势兜底；越界候选 → `UNCONFIRMED_CLICK_AREA`；禁用兜底则不点；
-  - contentDescription、viewId、弱文案+viewId 信号与分值。
-- `SessionTrackerTest`（20）
-  - 初始参数校验（7000/150/45/5000）；
-  - 白名单与根包名校验；内部 Activity 切换不重启/不延长窗口；会话结束后内部切换不重布防；
-  - 切换另一白名单 App 后返回可重新布防；
-  - 冷却至少 5000ms；扫描节流 150ms；超时后拒绝处理；最大扫描次数；每会话仅一次点击尝试；
-  - 白名单移除/清空立即结束并拒绝后续事件；关闭总开关结束会话；熄屏结束会话并允许之后重布防；`onInterrupt`/服务停止清理；
-  - 前台基线 prime；contentChanged 仅对活动会话同包生效；过期后失效；
-  - 900 次事件风暴与时间回退无崩溃、不重复开会话、扫描总数不超上限；
-  - 旧会话 ID 的迟到扫描/点击标记/结束调用被拒绝。
-- `ActionPolicyTest`（5）
-  - 预览模式对强/弱候选都只记录不点击；未选择应用不处理；自动模式强候选可直接点击；弱候选必须先有预览匹配；
-  - 点击动作链顺序（自身/父节点 → 手势）、最多 2 次、互不重复、手势需要允许且稳定。
-- `RulePackValidatorTest`（10）
-  - 随包 `rules.json` 可解析、通过校验、可编译，且只含 `com.example.fixture` 示例覆盖；
-  - 回退规则合法且保守（无弱规则、无 viewId、无 App 覆盖、冷却 ≥5000）；
-  - 非法 JSON、空内容、超大 JSON、未知字段（如 `script`）安全失败；
-  - schemaVersion、版本格式、数值范围、安全区域、正则合法性/长度/无界通配/数量、词表长度/数量、App 覆盖包名/重复/数值/区域/正则校验；
-  - 覆盖规则合并后保留全局危险词与排除词。
+- `RuleEngineTest`（23）：强文本/数字变体命中与不过度匹配；弱文案默认不点；不可见/禁用/错误包名/全屏/越界/安全区域外不点；危险词只作用候选上下文，页面其他位置“立即下载”不误伤；敏感页面中止；同分多候选放弃；父节点出口合规/全屏祖先中止/手势兜底/越界；contentDescription、viewId、弱信号分值；**第 3 轮 F**：`extendedRealWorldSkipVariantsAreStrongText` 固定 22 个新增保守变体（`跳过此/本广告`、`跳过 开屏 广告`、`跳过广告（5s）`、`跳过 5s 广告`、`Skip Ad ›`、`Skip>`、`SKIP AD`、`SkipAd` 等）均以 `STRONG_TEXT` 85 分命中；`extendedVariantsDoNotOvermatchAmbiguousLabels` 固定 `跳过`、`Skip`、`Skip it`、`Skip > now`、`跳过广告。`、`跳过 0s/31s`、`跳过广告 0/31`、`跳过 100s 广告`、`跳过 广告领取` 等不匹配；**第 4 轮 B**：`customTextsAreWeakLiteralRulesMatchingTextAndDescription`（自定义文案以 `WEAK_TEXT` 50 分 / `WEAK_DESCRIPTION` 45 分命中，全角、大小写、连续空格/零宽字符归一化，`ruleId = custom-text-N` 不含原文，正则元字符 `()`/`*` 按字面量匹配，整串匹配不命中带尾随文字）；`customTextMatchesClickableParentOutletAtWeakThreshold`（可点击父节点 40 分命中，仅手势 35 分不命中）；`customTextsDoNotBypassSafetyGatesAndRemainWeakGated`（危害描述/子节点危险词/危险词文案、安全区域、全屏、不可见仍否决；`isWeak=true` 走 `WEAK_NEEDS_PREVIEW → AUTO_CLICK` 门控；不开启“跳过/关闭/×”；空列表不改 `minScore/allowWeakText`）；`customTextsDoNotMatchOtherAppsUsingBaseRules`（基础规则与其他包不命中自定义文案）。
+- `SessionTrackerTest`（29）：
+  - 初始参数（7000/150/45/5000）；白名单与根包名校验；内部 Activity 切换不重启/不延长；会话结束后内部切换不重布防；切到另一白名单 App 再切回可重新布防；
+  - A7：`CLICK_ATTEMPTED` 冷却 ≥5000ms（即使配置更小也被夹到 5000ms），其余 12 种结束原因只给 800ms 重入防抖；超时后 1 秒重新进入可重新布防（`reEnteringWithinOneSecondAfterTimeoutRearms`）；
+  - 1.3：桌面内部多次 `windowStateChanged`（抽屉/文件夹/搜索）只是重复离开信号，不阻断/不重复布防；A 内 Activity 切换不重启/不延长也不误布防；A → 已勾选 B → 800ms 防抖内切回 A 时 B 结束且 A 不布防（预期行为已固定），之后通过桌面离开并等待防抖可重新布防；
+  - 扫描节流、超时、最大扫描次数、每会话一次点击尝试；
+  - A8：`allowGestureFallback` 仅一次且必须在主点击后、必须是新一轮扫描后才能 `markGestureAttempted`，总动作数硬上限 2、无第三次动作；过期/结束会话后拒绝兜底；
+  - B：P → 桌面(`onLeftForeground`) → P 重新布防；P → 未勾选应用（无信号）→ P 保持不布防；`tryArmFromContent` 的接受与拒绝条件（冷却中不吞掉离开信号、同前台拒绝、停用拒绝等）；
+  - 白名单变更/关闭总开关/熄屏/中断/服务停止清理；前台基线 prime；contentChanged 门控；900 次事件风暴与时间回退；旧会话 ID 迟到调用被拒绝。
+- `ActionPolicyTest`（8）：预览/自动/弱规则策略；每次请求只规划一个动作（INITIAL 不内联手势）；`GESTURE_DOWNGRADE` 仅在允许且位置稳定时规划手势；`allowsGestureFallback` 只接受失败的 `ACTION_CLICK`（手势出口/已禁用/其他失败码均拒绝）；稳定性判定要求同规则、同候选类型、bounds 在容差内。
+- `CoordinatorPoliciesTest`（16）：
+  - `PendingArm` 窗口内匹配与超时静默过期；root 为空 → 150ms 重试 → 成功（计入扫描次数）；重试耗尽按 `TRANSIENT_FAILURE` 静默结束；
+  - 1.3：`PendingArm` 静默过期不会消费离开信号，之后同包 `tryArmFromContent` 在 root 就绪时可重新布防；若 tracker 仍处于同一前台且无离开信号则继续拒绝（两种情形均有测试固定）；
+  - 提取失败退避序列 `150/300/600/600ms`、同一包连续 3 次失败只记录一次；
+  - 记录降噪：仅 `MAX_SCANS_REACHED`/`AMBIGUOUS_TARGETS` 写 `NO_MATCH`，`TIMEOUT/LEFT_FOREGROUND/SCREEN_OFF/INTERRUPTED/DISABLED/SERVICE_STOPPED/WHITELIST_REMOVED/TRANSIENT_FAILURE/SAFETY_ABORT/PREVIEW_MATCHED/CLICK_ATTEMPTED` 均不写；
+  - 点击复核（确认消失 / 无法确认 / 容差边界）；手势结果策略（完成 / 800ms 超时 / 取消 `GESTURE_CANCELLED` / 拒绝 `GESTURE_REJECTED`）；
+  - 跨会话隔离：A 点击迟到结果（`endSession` 返回 null）不清理 B 的扫描/超时调度；
+  - 扫描退避序列与重置；静态无广告页 7 秒内恰好 10 次扫描（远小于 45）；
+  - A8 流程：`ACTION_CLICK=false → 重扫稳定 → 恰好一次手势`；重扫不稳定 → 放弃且不标记手势。
+- `RulePackValidatorTest`（10）：随包 `rules.json` 合法且只含 `com.example.fixture` 覆盖；回退规则保守；非法 JSON/空/超大/未知字段；schemaVersion、版本格式、数值范围、安全区域、正则合法性/长度/无界通配/数量、词表、App 覆盖校验；合并后保留全局危险词。
+- `RecordsRepositoryTest`（6）：`todayVerified/totalVerified` 在新增 `CLICK_VERIFIED_GONE`、从其他状态升级时计数且重复更新不重复计数、`NO_MATCH` 不计入、`clearAll` 归零；跨天重置当日计数；解析旧数据时过滤早于 2020-01-01 的时间戳并保留边界及有效记录；**1.4**：模拟进程重启（关闭旧 DataStore 后在同一文件重新打开）后已验证/识别计数与记录仍保留；写入 205 条并继续淘汰最旧记录时累计/当日计数只增不减（被淘汰记录的已验证计数仍保留在累计值中）；使用可控失败 DataStore 验证写入失败同一连续段只上报一次、成功写入后复位、新失败连续段再次上报。
+- `SettingsRepositoryTest`（13）：`DISCLOSURE_VERSION = 2` 生效判定；旧版本同意视为需重新同意但保留白名单、自动点击与预览标记；重新同意/撤回同意；各写方法成功返回 true 并更新状态；披露文案说明默认桌面仅作离开信号且不读取桌面内容；**1.4**：写入失败时所有写方法返回 false 且内存状态保持上一次成功值，恢复后正常写入；引擎 `enqueueMarkPreviewMatched` 与 UI 并发修改 `autoClick` 时互不覆盖（`edit {}` 原子读改写 + 仓库写入互斥）；**第 3 轮 A**：`skipToastSettingDefaultsToTrueAndPersists` 验证默认开启、写入 false 后重新加载 DataStore 仍保持关闭；**第 4 轮 B**：`customTextsPersistPerAppRejectInvalidInputAndSurviveOtherEdits`（按应用分别保存/trims/归一化去重/空白、超长、控制字符拒绝/16 与 17 字符边界/5 条上限/其他设置写入保留文案/删除与未知删除/全部删除回到未设置/新增文案重置 `everMatchedInPreview`/重新加载 DataStore 持久化一致）；`customTextWriteFailureKeepsPreviousStateAndStoredValuesAreSanitizedOnLoad`（加载时裁剪、丢弃空/超长/控制字符/归一化重复并截断到 5 条；写入失败返回 `SaveFailed` 且内存状态不变，恢复后可增删）；**第 5 轮 A**：`importSettingsAppliesBackupAtomicallyResetsPreviewAndPreservesConsentAndRecords`（导入整体替换 `apps` 映射、总开关/提示开关生效、`everMatchedInPreview` 一律重置、`consentAccepted/consentVersion/consentAcceptedAtMs/serviceSetupAcknowledged` 保持、记录保持不变，手动构造 `SettingsBackupData` 也会重置标记）；`importSettingsWriteFailureKeepsPreviousState`（写入失败返回 false 且总开关/提示开关/白名单不变，恢复后导入成功）；**第 5 轮 C**：`batchOperationsSelectAllPreviewDisableAutoClickAndClearAtomically`（`selectAllForPreview` 一次写入选中列出的全部包并设为仅识别、保留自定义文案与预览标记、列表外应用不变；`disableAllAutoClick` 关闭所有已选择应用的自动点击但保留选择/预览标记/自定义文案；`clearAllSelections` 一次写入清空选择并保留预览标记/自定义文案）；`batchOperationWriteFailureReturnsFalseAndKeepsPreviousState`（写入失败三个批量方法均返回 false 且状态完全不变，恢复后生效）。
+- `SettingsBackupTest`（6，第 5 轮 A）：`toJson` → `parse` 往返一致且包含 format/version/masterEnabled/skipToastEnabled/apps 全部字段，JSON 不含 consent/ruleVersion/records/onboarding；`everMatchedInPreview` 无论文件值为何导入后均为 false；空 apps 合法且未安装（已卸载）包保留、自定义文案 trim；非法/空白/非对象 JSON、尾部多余内容（合法 JSON 后追加 `{}`）、错 format、错 version（2/0/字符串 "1"/小数 1.0/负数 -1）、缺失字段、未知顶层/应用字段、字符串冒充布尔/数字、apps 非对象、null 条目、customTexts 非数组、非法包名、超过 500 个应用、超过 256KB 全部返回 `Invalid`；自定义文案超过 5 条、17 字符、换行/制表控制字符、空白、空串、纯零宽字符、完全重复与归一化重复（全角/多空格）全部拒绝，恰好 5 条且含 16 字符的边界组合接受；导入时可选的前导 UTF-8 BOM 被容忍；导出文件名 `SplashSkipper-settings-YYYYMMDD.json`。
+- `CustomTextRulesTest`（4）：trim 与 1–16 字符边界、空白/控制字符/纯零宽字符拒绝；归一化重复（全角/大小写/多空格）拒绝与“折叠但不删除空白”区分；5 条上限与 `sanitizeStored` 截断；删除与 `sanitizeStored` 保序丢非法项。
+- `ClickExecutorTest`（1，Robolectric）：**1.2** 验证 `ClickExecutor.execute` 从调用线程跳转到传入的 Handler looper 线程（模拟引擎线程）并在该线程回调，证明执行与手势回调不再绑定主线程。
+- `SkipCoordinatorTest`（9，Robolectric 真实协调器集成测试，注入假 `CoordinatorGateway` 与假 `ClickRunner`/可控时间源）：
+  - **1.1** 回调永不到达：点击请求发出后安排 250ms 看门狗，推进时钟后写入唯一一条 `CLICK_FAILED(CLICK_RESULT_UNKNOWN)`（含包名、规则 ID、候选类型、墙上时钟时间戳）；随后推进 5 秒冷却并回到桌面再打开目标应用，第二个会话可正常扫描并完成 `CLICK_DISPATCHED` 点击（记录总数 2，不重复）；
+  - **1.3** `PendingArm` 600ms 窗口到期静默（无点击、无记录），root 就绪后同包内容变更事件经 `tryArmFromContent` 重新布防并完成点击；
+  - **1.3** 连续桌面窗口事件不读取 `rootInActiveWindow`、不调用扫描/提取、不写记录；
+  - **1.6** 事件过滤设置失败时 `ServiceRuntime.filterApplyFailed` 置位，下一次成功应用后自动清除；
+  - **第 3 轮 A**：`previewToastUsesResolvedAppLabelAndCanBeDisabled`（预览匹配经真实 `AndroidSkipToastNotifier` 在主线程显示 `已识别到「示例应用」的跳过按钮（仅识别，未点击）`，关闭 `skipToastEnabled` 后第二次预览记录不再显示）；`verifiedGoneShowsSkipToastButDispatchedAloneDoesNot`（仅派发 `CLICK_DISPATCHED` 时静默；推进 650ms 后复核升级为 `CLICK_VERIFIED_GONE` 并显示 `已跳过「示例应用」的开屏广告`）；`weakRulePreviewShowsConfirmationToast`（弱规则首次识别显示 `已识别到「…」的跳过按钮，确认记录后可开启自动点击`）；
+  - **第 4 轮 B**：`customTextWeakRuleNeedsPreviewThenClicksWithOpaqueRuleId`（自定义文案“免广告”首次命中只写 `MATCH_ONLY(WEAK_RULE_NEEDS_PREVIEW)`，`candidateType=WEAK_TEXT`、`ruleId=custom-text-1` 不含原文且不点击；预览确认后的下一次会话自动点击并写入 `CLICK_DISPATCHED`，点击请求候选 `isWeak=true`、`ruleId=custom-text-1`）；`customTextForOneAppDoesNotMatchAnotherApp`（仅给 target 配置自定义文案时，另一个应用出现同样文字不命中、不点击、不写记录）。
+- `SkipToastPolicyTest`（4）：`CLICK_VERIFIED_GONE` 提示文本；`PREVIEW_MODE` 与 `WEAK_RULE_NEEDS_PREVIEW` 两种预览提示互不相同且包含应用名；`CLICK_DISPATCHED / NO_MATCH / SAFE_ABORT / CLICK_FAILED` 及未知原因均静默；`SkipRecord` 重载与结果/原因重载一致。
+- `TileStatePolicyTest`（4）：未同意 → 非激活“未设置”且点击打开主界面（`openMainOnClick=true`、`toggledMasterEnabled=null`）；总开关关闭 → 非激活“已暂停”；总开关开启且服务已连接 → 激活“已开启”；总开关开启但服务未连接 → 激活“服务未运行”；已同意时 `toggledMasterEnabled` 返回取反值。
+- `SkipTileServiceManifestTest`（1，Robolectric）：解析合并后 Manifest，断言 `SkipTileService` 已声明、`exported=true`、具备 `BIND_QUICK_SETTINGS_TILE` 权限与 `android.service.quicksettings.action.QS_TILE` intent-filter、磁贴图标资源存在且非空。
+- `SystemSettingsNavigatorTest`（2，Robolectric）：`openAppInfo` 启动 `ACTION_APPLICATION_DETAILS_SETTINGS`、数据为 `package:<本应用包名>`、带 `FLAG_ACTIVITY_NEW_TASK` 并返回 true；`startActivity` 抛 `ActivityNotFoundException` 时返回 false。
+- `RestrictedSettingsGuideUiTest`（1，Compose UI / Robolectric）：受限设置引导卡显示三步文案与“打开本应用的应用信息页”按钮，点击按钮触发回调。
+- `HomeStatsUiTest`（1，Compose UI / Robolectric）：首页“今日已跳过 12 / 累计已跳过 34”在数值更新为 13/35 并经动效时长后显示新数字。
+- `RecordSummaryTest`（2）：乱序记录按包名取最新一条；`appLastRecordSummary` 覆盖今天（`今天 HH:mm`）、昨天、更早日期（`M月d日`）、各结果/原因中文映射与无记录“尚未记录”。
+- `RecordFactoryTest`（3）：记录时间戳来自注入的墙上时钟而非单调时钟；默认工厂使用 `System.currentTimeMillis()` 且落在当前时间附近；每次调用重新读取时钟与 ID。
+- `RecordLabelsTest`（4）：候选类型与全部原因代码（含 `GESTURE_CANCELLED`、`CLICK_RESULT_UNKNOWN` 及提取失败码）中文映射；记录行次级说明隐藏原始代码与规则 ID；长按原始详情包含原始代码。
+- `RecordListBuilderTest`（4）：200 条同日记录生成 1 个日期标题 + 200 条记录 item，共 201 个唯一 key；多天分组标题“今天/昨天/日期”与先后顺序；重复记录 ID 时 key 仍唯一；空列表。
+- `WeeklySkipStatsTest`（8，第 4 轮 A）：空列表生成含今天在内的 7 个连续 0 值日期与星期/今天标签；只统计 `CLICK_VERIFIED_GONE`（今日多条按本地日期累计，其余 5 种结果忽略且单独不产生非空图）；跨月窗口（2026-02-24..03-02）7 天连续；跨年窗口（2025-12-27..2026-01-02）；闰年 2024-02-29 在窗口内被统计且 `今天` 标记为周四，非闰年 2025 年窗口不出现 2 月 29 日；窗口外（早于起始日、起始日 00:00 前 1ms）与未来日期记录忽略；`weeklyStatsContentDescription` 汇总 7 天次数（今天标“今天”）与总数。
+- `RecordFilterTest`（2，第 4 轮 C）：`RecordFilter` 标签为 `全部/已跳过/仅识别/已点击/未成功`，6 种 `RecordResult` 与筛选器的精确映射（未成功包含 `CLICK_FAILED`、`SAFE_ABORT`、`NO_MATCH`）；`filterRecords` 保持原顺序、空列表与无匹配返回空。
+- `RecordsCsvTest`（4，第 5 轮 B）：空记录只导出表头 `时间,包名,结果,候选类型,规则ID,原因代码\r\n` 且不含 BOM；乱序输入按时间戳倒序导出（最新在前），时间格式 `yyyy-MM-dd HH:mm:ss`，结果与候选类型使用现有中文标签（`弱文案按钮`/`按钮说明`/`控件 ID` 等），规则 ID/原因代码保留原始代码、缺失留空；含逗号/双引号/换行/CRLF 的字段按 RFC 4180 用双引号包裹并双写内部引号（含 `escapeCsvField` 单元断言）；`CSV_UTF8_BOM == "\uFEFF"`、带 BOM 表头前缀与文件名 `SplashSkipper-records-YYYYMMDD.csv`。
+- `UiLogicTest`（5）：C1 首页五种下一步引导与确认态；F1 总开关副标题反映有效状态且永不出现“自动识别已启用”；C5 运行副状态仅运行态显示；C5/F4 服务四态与 1.5 秒确认窗口；F8 应用页五种空态及行存在/刷新失败保留旧列表等边界。
+- `ServiceRuntimeTest`（2，Robolectric）：**1.6** `filterApplyFailed` 可置位并被重新应用/重连清除；`markUnsupportedOnce` 按包名去重并更新 `unsupportedPackages`。
+- `DisclosureBackStackUiTest`（3，Compose UI / Robolectric）：F6 首次跳过清栈后首页为唯一内容入口、首页 → 设置 → 查看披露（Review）→ 关闭回到设置、系统返回键不会回到披露页、再次打开用“我已了解”关闭；Consent 模式整行复选可切换、未勾选禁用、点击后进入 pending 并忽略重复点击、写入完成后才跳转；写入失败留在披露页显示“保存失败，请重试”并可重试，“暂不开启”回调正常。
+- `AppsStatesUiTest`（5，Compose UI / Robolectric）：F5/C6/F8 加载中 → 初始失败（重试）→ 刷新中（保留旧列表 + 进度条 + 禁用刷新）→ 刷新失败（保留旧列表 + “刷新失败” + 重试）→ 无可启动应用（刷新）→ 正常列表与页脚；搜索/已选筛选的“还没有选择应用 / 已选择的应用中没有匹配项 / 没有找到「关键词」”与清除搜索；已卸载分组不计入“已选 N”并可移除；不支持提示、行内“开启自动点击”按钮与简短弹窗/弱规则提示文案；**第 3 轮 C**：`appRowsShowLastRecordSummaryOrNotRecordedYet` 验证应用行分别显示“上次：已跳过 · 今天 08:12”“上次：安全中止 · 昨天 21:40”与“尚未记录”。
+- `AppsCustomTextUiTest`（1，Compose UI / Robolectric，第 4 轮 B）：应用行“更多选项：应用A”按钮打开「应用A」的更多选项模态弹层，验证标题、说明文本与空态；空白与 17 字符输入在弹层内提示错误且不回调；合法输入 trim 后立即回调并显示可删除 chip、输入框清空；归一化重复提示“该文案已添加”；添加第 5 条后显示达到上限提示，第 6 条提示“最多添加 5 条自定义文案”且不回调；点击 chip 立即回调删除并清除错误；点击“关闭”关闭弹层。
+- `RecordsScreenUiTest`（4，Compose UI / Robolectric，第 4 轮 A/C 与第 5 轮 B）：记录页渲染“最近 7 天”卡片、“共跳过 N 次”、“基于最近 200 条记录统计”、合并后的无障碍 `contentDescription`、5 个 `FilterChip` 且默认选中“全部”，以及“导出记录”按钮（`records_export_button`）；逐一切换 `仅识别/已点击/未成功/已跳过/全部` 验证列表内容与日期标题（无匹配日期标题隐藏、恢复全部后重现）；仅有预览记录时显示“还没有跳过记录”，切到“已跳过”显示“没有符合条件的记录”与“清除筛选”，点击后恢复全部与列表；通过 `rememberSaveableStateHolder` 模拟切换底部标签后筛选状态（`仅识别` 选中与过滤结果）保持。
+- `SettingsBackupUiTest`（1，Compose UI / Robolectric，第 5 轮 A）：设置页显示“备份与恢复”分组、说明文案（“只包含本应用的选择与设置…不包含同意状态，也不包含记录。”）与“导出设置”“导入设置”按钮（SAF launcher 在 ComponentActivity 中正常注册）；传入校验后的备份数据时弹出“导入设置？”确认对话框，显示“将导入 3 个应用的设置（其中已勾选 2 个、自动点击 1 个）”、覆盖当前设置提示与预览标记重置说明；取消只触发取消回调、确认仅触发一次导入回调并关闭对话框。
+- `AppsBatchActionsUiTest`（2，Compose UI / Robolectric，第 5 轮 C）：应用列表加载中、出错（保留旧列表）与空列表时“全选（仅识别）/全部设为仅识别/清空选择”三个按钮存在但不可用，列表正常非空时启用；点击“全选（仅识别）”立即回调不弹确认；“全部设为仅识别”与“清空选择”分别弹出指定确认文案的对话框，取消不触发回调，确认仅触发对应回调一次并关闭对话框。
+- `ComposeUiSmokeTest`（1，Compose UI / Robolectric）：最小组件渲染冒烟测试。
+
+> 说明：`SkipCoordinator` 已可通过 `CoordinatorGateway` / `ClickRunner` 注入假实现，并在 Robolectric 下以真实 `HandlerThread` 与可控时钟进行看门狗、PendingArm、桌面事件与过滤失败集成测试；`ClickExecutor.performAction` / `dispatchGesture` 的真实跨进程无障碍 IPC 与 `setServiceInfo` 的系统行为仍依赖真机验证，需按第 5 节与真机清单手工确认。
 
 ---
 

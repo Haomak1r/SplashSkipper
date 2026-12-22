@@ -35,34 +35,40 @@ enum class ClickAttemptKind {
     GESTURE
 }
 
+enum class ClickPhase {
+    /** First action for this session. ACTION_CLICK failures are re-confirmed by a fresh scan. */
+    INITIAL,
+    /** The single gesture downgrade after ACTION_CLICK returned false and the candidate was re-confirmed. */
+    GESTURE_DOWNGRADE
+}
+
 object ClickAttemptPlanner {
-    const val MAX_ATTEMPTS = 2
+    /** Hard upper bound on actions per session: one primary action + at most one gesture downgrade. */
+    const val MAX_ACTIONS_PER_SESSION = 2
 
     /**
-     * Builds the single-attempt chain in the required order:
-     *   1. ACTION_CLICK on the clickable candidate itself, or
-     *   2. ACTION_CLICK on a pre-validated clickable parent, or
-     *   3. gesture on the verified candidate center.
-     * A failed ACTION_CLICK may be followed by at most one safe downgrade to a gesture.
-     * Each kind appears at most once and the chain never exceeds [MAX_ATTEMPTS] actions, so a
-     * failed click can never turn into a retry loop.
+     * Builds the action plan for one request (always at most one action; a gesture is never
+     * dispatched from stale coordinates):
+     *   INITIAL: clickable self/parent -> ACTION_CLICK; non-clickable candidate -> GESTURE only
+     *            when gesture fallback is allowed AND bounds were stable across two scans.
+     *   GESTURE_DOWNGRADE: GESTURE only, after the coordinator re-scanned and re-confirmed the
+     *            same candidate at stable bounds following a failed ACTION_CLICK.
+     * Each kind appears at most once and a session never exceeds [MAX_ACTIONS_PER_SESSION] actions.
      */
     fun plan(
         outlet: ClickOutlet,
         allowGestureFallback: Boolean,
-        gestureStable: Boolean
+        gestureStable: Boolean,
+        phase: ClickPhase = ClickPhase.INITIAL
     ): List<ClickAttemptKind> {
         val canGesture = allowGestureFallback && gestureStable
-        return when (outlet) {
-            is ClickOutlet.Self -> buildList {
-                add(ClickAttemptKind.ACTION_CLICK_SELF)
-                if (canGesture) add(ClickAttemptKind.GESTURE)
+        return when (phase) {
+            ClickPhase.INITIAL -> when (outlet) {
+                is ClickOutlet.Self -> listOf(ClickAttemptKind.ACTION_CLICK_SELF)
+                is ClickOutlet.Parent -> listOf(ClickAttemptKind.ACTION_CLICK_PARENT)
+                is ClickOutlet.Gesture -> if (canGesture) listOf(ClickAttemptKind.GESTURE) else emptyList()
             }
-            is ClickOutlet.Parent -> buildList {
-                add(ClickAttemptKind.ACTION_CLICK_PARENT)
-                if (canGesture) add(ClickAttemptKind.GESTURE)
-            }
-            is ClickOutlet.Gesture -> if (canGesture) listOf(ClickAttemptKind.GESTURE) else emptyList()
+            ClickPhase.GESTURE_DOWNGRADE -> if (canGesture) listOf(ClickAttemptKind.GESTURE) else emptyList()
         }
     }
 }

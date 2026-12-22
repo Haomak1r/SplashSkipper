@@ -1,15 +1,26 @@
 package com.example.splashskipper.ui.components
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +42,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -47,11 +61,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,11 +76,6 @@ import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.SkipRecord
 import com.example.splashskipper.service.ServiceStatus
 import com.example.splashskipper.ui.UiState
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** Soft top gradient that fades into the page background. Cheap to draw, no blur or shadows. */
 @Composable
@@ -169,30 +179,42 @@ fun IconBadge(
     }
 }
 
+/**
+ * Primary button: minimum 52dp tall, text may wrap to two or more lines without ellipsis so key
+ * action words are never cut off at large font scales or narrow widths (F9).
+ */
 @Composable
 fun PrimaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    loading: Boolean = false
 ) {
     Button(
         onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(52.dp),
+        enabled = enabled && !loading,
+        modifier = modifier.heightIn(min = 52.dp),
         shape = RoundedCornerShape(16.dp),
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary
         )
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = LocalContentColor.current
+            )
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(text = text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -202,24 +224,66 @@ fun SecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    loading: Boolean = false
 ) {
     OutlinedButton(
         onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(52.dp),
+        enabled = enabled && !loading,
+        modifier = modifier.heightIn(min = 52.dp),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        contentPadding = PaddingValues(horizontal = 20.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             contentColor = MaterialTheme.colorScheme.primary
         )
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = LocalContentColor.current
+            )
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(text = text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+    }
+}
+
+/**
+ * Two side-by-side actions that stack vertically on narrow screens (320dp) or with large fonts so
+ * both labels stay fully readable and tappable (F9).
+ */
+@Composable
+fun AdaptiveButtonPair(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+    first: @Composable () -> Unit,
+    second: @Composable () -> Unit
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val fontScale = LocalDensity.current.fontScale
+        val stack = maxWidth < 260.dp || fontScale >= 1.5f
+        if (stack) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(spacing)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) { first() }
+                Box(modifier = Modifier.fillMaxWidth()) { second() }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing)
+            ) {
+                Box(modifier = Modifier.weight(1f)) { first() }
+                Box(modifier = Modifier.weight(1f)) { second() }
+            }
+        }
     }
 }
 
@@ -228,8 +292,10 @@ fun StatusBadge(status: ServiceStatus) {
     val dark = isSystemInDarkTheme()
     val runningColor = if (dark) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
     val waitingColor = if (dark) Color(0xFFFFC46B) else Color(0xFFA85B00)
+    val confirmingColor = if (dark) Color(0xFFB8C4D9) else Color(0xFF4A5568)
     val (text, color) = when (status) {
         ServiceStatus.RUNNING -> "正在运行" to runningColor
+        ServiceStatus.CONFIRMING -> "正在确认服务状态…" to confirmingColor
         ServiceStatus.AUTHORIZED_NOT_RUNNING -> "已授权但未运行" to waitingColor
         ServiceStatus.NOT_AUTHORIZED -> "未授权" to MaterialTheme.colorScheme.error
     }
@@ -262,16 +328,15 @@ fun serviceStatusDetail(uiState: UiState, status: ServiceStatus): String = when 
         } else {
             "尚未在系统无障碍设置中开启“开屏跳过助手”。"
         }
+    ServiceStatus.CONFIRMING ->
+        "正在确认服务状态…"
     ServiceStatus.AUTHORIZED_NOT_RUNNING ->
         "系统已开启无障碍服务，但服务当前未连接或未运行。可尝试在系统设置中关闭再重新开启无障碍服务；部分机型还需要在系统设置中允许本应用后台运行。"
     ServiceStatus.RUNNING ->
-        buildString {
-            append("无障碍服务正在运行，只会处理你勾选的应用。")
-            if (!uiState.settings.masterEnabled) append(" 总开关当前关闭，不会执行识别与点击。")
-        }
+        "无障碍服务正在运行，只会处理你勾选的应用。"
 }
 
-/** Asynchronously loaded app icon with an instant monogram placeholder and LRU cache. */
+/** Asynchronously loaded app icon decoded at the density-correct pixel size (C9). */
 @Composable
 fun AppIcon(
     app: LaunchableApp,
@@ -279,11 +344,13 @@ fun AppIcon(
     modifier: Modifier = Modifier,
     size: Dp = 46.dp
 ) {
-    val initial = remember(app.packageName, iconLoader) { iconLoader.peek(app.packageName) }
-    var bitmap by remember(app.packageName, iconLoader) { mutableStateOf(initial) }
-    LaunchedEffect(app.packageName, iconLoader) {
+    val density = LocalDensity.current
+    val sizePx = remember(size, density) { with(density) { size.roundToPx() } }
+    val initial = remember(app.packageName, iconLoader, sizePx) { iconLoader.peek(app.packageName, sizePx) }
+    var bitmap by remember(app.packageName, iconLoader, sizePx) { mutableStateOf(initial) }
+    LaunchedEffect(app.packageName, iconLoader, sizePx) {
         if (bitmap == null) {
-            bitmap = iconLoader.load(app.packageName)
+            bitmap = iconLoader.load(app.packageName, sizePx)
         }
     }
     val shape = RoundedCornerShape(size * 0.28f)
@@ -306,7 +373,7 @@ fun AppIcon(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = app.label.take(1).uppercase(Locale.getDefault()),
+                text = app.label.take(1).uppercase(),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -320,10 +387,11 @@ fun StatCard(
     value: String,
     accent: Color,
     icon: ImageVector,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    animateValue: Boolean = false
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.animateContentSize(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 0.dp,
@@ -332,18 +400,96 @@ fun StatCard(
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 13.dp)) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            if (animateValue) {
+                // Short fade + vertical slide (250ms) when the number changes; Compose animation
+                // durations honour the system animator duration scale (0 when animations are off).
+                AnimatedContent(
+                    targetState = value,
+                    transitionSpec = {
+                        (
+                            slideInVertically(tween(STAT_VALUE_ANIMATION_MS)) { height -> height / 2 } +
+                                fadeIn(tween(STAT_VALUE_ANIMATION_MS))
+                            ).togetherWith(
+                            slideOutVertically(tween(STAT_VALUE_ANIMATION_MS)) { height -> -height / 2 } +
+                                fadeOut(tween(STAT_VALUE_ANIMATION_MS))
+                        )
+                    },
+                    label = "stat_value_$label"
+                ) { targetValue ->
+                    Text(
+                        text = targetValue,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            } else {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+private const val STAT_VALUE_ANIMATION_MS = 250
+
+data class StatSpec(
+    val label: String,
+    val value: String,
+    val accent: Color,
+    val icon: ImageVector,
+    val animateValue: Boolean = false
+)
+
+/** Stat cards in a row, automatically stacked on narrow screens or at large font scales (F9). */
+@Composable
+fun AdaptiveStatRow(
+    stats: List<StatSpec>,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val fontScale = LocalDensity.current.fontScale
+        val stack = maxWidth < 300.dp || fontScale >= 1.5f
+        if (stack) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                stats.forEach { spec ->
+                    StatCard(
+                        label = spec.label,
+                        value = spec.value,
+                        accent = spec.accent,
+                        icon = spec.icon,
+                        modifier = Modifier.fillMaxWidth(),
+                        animateValue = spec.animateValue
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                stats.forEach { spec ->
+                    StatCard(
+                        label = spec.label,
+                        value = spec.value,
+                        accent = spec.accent,
+                        icon = spec.icon,
+                        modifier = Modifier.weight(1f),
+                        animateValue = spec.animateValue
+                    )
+                }
+            }
         }
     }
 }
@@ -386,6 +532,10 @@ fun InfoBanner(
     }
 }
 
+/**
+ * Segmented two/three-way toggle: each option is at least 48dp tall and text may wrap. On narrow
+ * widths or large font scales the options stack vertically instead of truncating labels (F9).
+ */
 @Composable
 fun SegmentedToggle(
     options: List<String>,
@@ -393,45 +543,81 @@ fun SegmentedToggle(
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = scheme.surfaceContainerHigh,
         tonalElevation = 0.dp
     ) {
-        Row(modifier = Modifier.padding(3.dp)) {
-            options.forEachIndexed { index, label ->
-                val selected = index == selectedIndex
-                val bg = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent
-                val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(bg)
-                        .then(
-                            if (selected) {
-                                Modifier.border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                    RoundedCornerShape(11.dp)
-                                )
-                            } else Modifier
-                        )
-                        .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelected(index) }),
-                    contentAlignment = Alignment.Center
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val fontScale = LocalDensity.current.fontScale
+            val stack = maxWidth < 240.dp || (fontScale >= 1.5f && maxWidth < 320.dp)
+            if (stack) {
+                Column(
+                    modifier = Modifier.padding(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    options.forEachIndexed { index, label ->
+                        SegmentOption(
+                            label = label,
+                            selected = index == selectedIndex,
+                            onClick = { onSelected(index) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            } else {
+                Row(modifier = Modifier.padding(3.dp)) {
+                    options.forEachIndexed { index, label ->
+                        SegmentOption(
+                            label = label,
+                            selected = index == selectedIndex,
+                            onClick = { onSelected(index) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SegmentOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (selected) scheme.surfaceContainerLowest else Color.Transparent
+    val fg = if (selected) scheme.primary else scheme.onSurfaceVariant
+    val shape = RoundedCornerShape(11.dp)
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(bg)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        1.dp,
+                        scheme.outlineVariant.copy(alpha = 0.5f),
+                        shape
+                    )
+                } else Modifier
+            )
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = fg,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -495,15 +681,32 @@ fun recordResultColor(result: RecordResult): Color {
     }
 }
 
+/**
+ * One record row. Shows plain Chinese for candidate type / reason code; ruleId is hidden and only
+ * available in the long-press raw details dialog / clipboard copy (C3).
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecordRow(
     record: SkipRecord,
     appLabel: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null
 ) {
     val accent = recordResultColor(record.result)
+    val rowModifier = if (onLongClick != null) {
+        modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onLongClickLabel = "查看原始代码",
+                onLongClick = onLongClick,
+                onClick = {}
+            )
+    } else {
+        modifier.fillMaxWidth()
+    }
     Row(
-        modifier = modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = rowModifier.padding(vertical = 10.dp),
         verticalAlignment = Alignment.Top
     ) {
         Box(
@@ -542,14 +745,10 @@ fun RecordRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val extras = buildList {
-                record.ruleId?.let { add("规则 $it") }
-                record.candidateType?.let { add("候选 $it") }
-                record.reasonCode?.let { add("原因 $it") }
-            }
-            if (extras.isNotEmpty()) {
+            val detail = recordDetailLine(record)
+            if (detail != null) {
                 Text(
-                    text = extras.joinToString(" · "),
+                    text = detail,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 3.dp)
@@ -567,7 +766,7 @@ fun RecordRow(
 
 @Composable
 fun RestrictedSettingsGuideCard(
-    onOpenAppDetails: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (Build.VERSION.SDK_INT < 33) return
@@ -576,15 +775,14 @@ fun RestrictedSettingsGuideCard(
         modifier = modifier
     ) {
         Text(
-            "如果无障碍页面提示“受限设置 / 为了安全，此设置目前不可用”，或开关打开后自动弹回，请按下面步骤操作（不同品牌文字略有差异）：",
+            "如果无障碍页面提示“受限设置 / 为了安全，此设置目前不可用”，或开关打开后自动弹回，请按下面三步操作（不同品牌文字略有差异）：",
             style = MaterialTheme.typography.bodyMedium
         )
         Spacer(Modifier.height(8.dp))
         val steps = listOf(
-            "先在系统无障碍列表里尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”。",
-            "打开系统设置 → 应用 → 查看全部应用 → 找到“开屏跳过助手”。",
-            "点击右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择“允许受限设置”，并按提示验证锁屏密码。",
-            "返回本应用，再次前往无障碍设置开启服务。"
+            "先触发受限提示：在系统无障碍列表中尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”。",
+            "允许受限设置：点击下方“打开本应用的应用信息页”，在应用信息页点右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择“允许受限设置”，并按提示验证锁屏密码。",
+            "回到无障碍设置：返回本应用，再次点击“去开启无障碍服务”/“打开无障碍设置”，打开“开屏跳过助手”的开关。"
         )
         steps.forEachIndexed { index, line ->
             Row(modifier = Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
@@ -601,8 +799,8 @@ fun RestrictedSettingsGuideCard(
         )
         Spacer(Modifier.height(10.dp))
         SecondaryButton(
-            text = "打开应用详情",
-            onClick = onOpenAppDetails,
+            text = "打开本应用的应用信息页",
+            onClick = onOpenAppInfo,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -624,23 +822,4 @@ fun StepNumber(number: Int) {
             fontWeight = FontWeight.Bold
         )
     }
-}
-
-private val CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-
-fun formatClock(timestampMs: Long): String =
-    Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).format(CLOCK_FORMATTER)
-
-fun formatDateTime(timestampMs: Long): String {
-    val date = recordLocalDate(timestampMs)
-    return "${date.monthValue}月${date.dayOfMonth}日 ${formatClock(timestampMs)}"
-}
-
-fun recordLocalDate(timestampMs: Long): LocalDate =
-    Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).toLocalDate()
-
-fun formatDayLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String = when (date) {
-    today -> "今天"
-    today.minusDays(1) -> "昨天"
-    else -> "${date.monthValue}月${date.dayOfMonth}日"
 }

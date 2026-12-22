@@ -19,12 +19,15 @@ import kotlinx.coroutines.launch
  * Manual dependency container shared by the UI and the accessibility service (same process).
  * No DI framework, no singletons holding Activities.
  */
-class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+class AppContainer(
+    context: Context,
+    prefsFileName: String = "splash_skipper_prefs"
+) {
+    val appContext: Context = context.applicationContext
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create {
-        appContext.preferencesDataStoreFile("splash_skipper_prefs")
+        appContext.preferencesDataStoreFile(prefsFileName)
     }
 
     val settingsRepository = SettingsRepository(dataStore, appScope)

@@ -12,6 +12,10 @@ import com.example.splashskipper.engine.ClickAttemptKind
 import com.example.splashskipper.engine.ClickAttemptPlanner
 import com.example.splashskipper.engine.ClickCandidate
 import com.example.splashskipper.engine.ClickOutlet
+import com.example.splashskipper.engine.ClickPhase
+import com.example.splashskipper.engine.CoordinatorTiming
+import com.example.splashskipper.engine.GestureOutcomePolicy
+import com.example.splashskipper.engine.GestureTerminal
 import com.example.splashskipper.engine.IntRect
 import com.example.splashskipper.engine.SafeRegion
 import com.example.splashskipper.engine.ScreenInfo
@@ -37,155 +41,230 @@ data class ClickRequest(
     val screen: ScreenInfo,
     val safeRegion: SafeRegion,
     val allowGestureFallback: Boolean,
-    val gestureStable: Boolean
+    val gestureStable: Boolean,
+    /** True for the single gesture downgrade after ACTION_CLICK returned false. */
+    val gestureOnly: Boolean = false
 )
 
+/** Minimal seam so SkipCoordinator can be tested with a fake executor. */
+fun interface ClickRunner {
+    fun execute(request: ClickRequest, callback: (ClickOutcome) -> Unit)
+}
+
 /**
- * Executes at most one click attempt for a verified candidate:
- *   1. ACTION_CLICK on the candidate itself (when clickable);
- *   2. or ACTION_CLICK on a pre-validated small clickable parent (<= 3 levels, size/safe-area checked);
- *   3. gesture at the verified candidate center only when no clickable outlet is available
- *      (or as the single safe downgrade when ACTION_CLICK returns false).
- * Nodes are never recycled here; transient references are cleared in [finish].
- * All methods run on the main thread (dispatchGesture callback semantics); the executor itself
- * guards against overlapping gestures. No loops, no repeated clicks.
+ * Executes at most ONE action per request (verified by ClickAttemptPlanner):
+ *   - INITIAL: ACTION_CLICK on the candidate itself or a pre-validated small clickable parent;
+ *     a non-clickable candidate becomes a gesture only when fallback is allowed AND bounds were
+ *     stable across two scans. A failed ACTION_CLICK is never followed by an inline gesture here:
+ *     the coordinator re-scans and re-confirms the candidate first.
+ *   - GESTURE_DOWNGRADE (gestureOnly): the single gesture downgrade after a failed ACTION_CLICK.
+ *
+ * Threading: all execution, internal state (`gestureInFlight` / `gestureToken`), gesture callbacks
+ * and the bounded timeout run on [handler]'s looper thread. Neither `performAction` nor
+ * `dispatchGesture` requires the main thread, so the coordinator passes its engine Handler here:
+ * cross-process Binder calls never block the UI thread, and every state access stays single-threaded.
+ *
+ * Gesture results are asynchronous: the outcome callback fires once on the handler thread after
+ * onCompleted (dispatched), onCancelled (not dispatched, GESTURE_CANCELLED), dispatchGesture
+ * rejection (not dispatched, GESTURE_REJECTED) or a bounded [CoordinatorTiming.GESTURE_CALLBACK_TIMEOUT_MS]
+ * timeout without any callback (treated as dispatched with unknown result).
+ * Nodes are never recycled here; transient references are cleared before dispatching.
+ * No loops, no repeated clicks.
  */
 class ClickExecutor(
     private val service: AccessibilityService,
-    private val mainHandler: Handler = Handler(Looper.getMainLooper())
-) {
-    private sealed interface Attempt {
-        data class Action(val method: ClickMethod, val nodeIndex: Int) : Attempt
-        data object Gesture : Attempt
-    }
-
+    private val handler: Handler = Handler(Looper.getMainLooper())
+) : ClickRunner {
     private var gestureInFlight = false
+    private var gestureToken = 0L
 
-    fun execute(request: ClickRequest, callback: (ClickOutcome) -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            executeOnMain(request, callback)
+    override fun execute(request: ClickRequest, callback: (ClickOutcome) -> Unit) {
+        if (Looper.myLooper() == handler.looper) {
+            executeOnHandler(request, callback)
         } else {
-            mainHandler.post { executeOnMain(request, callback) }
+            handler.post { executeOnHandler(request, callback) }
         }
     }
 
-    private fun executeOnMain(request: ClickRequest, callback: (ClickOutcome) -> Unit) {
+    private fun executeOnHandler(request: ClickRequest, callback: (ClickOutcome) -> Unit) {
         val startedAt = SystemClock.uptimeMillis()
         var finished = false
+        var refsReleased = false
+        fun releaseOnce() {
+            if (!refsReleased) {
+                refsReleased = true
+                releaseRefs(request.nodeRefs)
+            }
+        }
         fun finish(outcome: ClickOutcome) {
             if (finished) return
             finished = true
-            releaseRefs(request.nodeRefs)
+            releaseOnce()
             callback(outcome)
+        }
+        fun fail(reason: String) {
+            finish(ClickOutcome(false, null, reason, SystemClock.uptimeMillis() - startedAt))
         }
 
         try {
-            val refs = request.nodeRefs
             val candidate = request.candidate
-            val plan = ClickAttemptPlanner.plan(candidate.outlet, request.allowGestureFallback, request.gestureStable)
-            if (plan.isEmpty()) {
-                finish(failed(ReasonCodes.GESTURE_NOT_CONFIRMED, startedAt))
+            val phase = if (request.gestureOnly) ClickPhase.GESTURE_DOWNGRADE else ClickPhase.INITIAL
+            val plan = ClickAttemptPlanner.plan(
+                outlet = candidate.outlet,
+                allowGestureFallback = request.allowGestureFallback,
+                gestureStable = request.gestureStable,
+                phase = phase
+            )
+            val kind = plan.firstOrNull()
+            if (kind == null) {
+                fail(ReasonCodes.GESTURE_NOT_CONFIRMED)
                 return
             }
-            val attempts = plan.map { kind ->
-                when (kind) {
-                    ClickAttemptKind.ACTION_CLICK_SELF ->
-                        Attempt.Action(ClickMethod.ACTION_CLICK_SELF, candidate.nodeIndex)
-                    ClickAttemptKind.ACTION_CLICK_PARENT -> {
-                        val outlet = candidate.outlet as? ClickOutlet.Parent
-                        if (outlet != null) {
-                            Attempt.Action(ClickMethod.ACTION_CLICK_PARENT, outlet.outletNodeIndex)
-                        } else {
-                            Attempt.Action(ClickMethod.ACTION_CLICK_SELF, candidate.nodeIndex)
-                        }
-                    }
-                    ClickAttemptKind.GESTURE -> Attempt.Gesture
+            when (kind) {
+                ClickAttemptKind.ACTION_CLICK_SELF -> performActionClick(
+                    request = request,
+                    nodeIndex = candidate.nodeIndex,
+                    method = ClickMethod.ACTION_CLICK_SELF,
+                    startedAt = startedAt,
+                    finish = ::finish
+                )
+                ClickAttemptKind.ACTION_CLICK_PARENT -> {
+                    val outlet = candidate.outlet as? ClickOutlet.Parent
+                    performActionClick(
+                        request = request,
+                        nodeIndex = outlet?.outletNodeIndex ?: candidate.nodeIndex,
+                        method = if (outlet != null) ClickMethod.ACTION_CLICK_PARENT else ClickMethod.ACTION_CLICK_SELF,
+                        startedAt = startedAt,
+                        finish = ::finish
+                    )
                 }
+                ClickAttemptKind.GESTURE -> dispatchGestureTap(
+                    request = request,
+                    startedAt = startedAt,
+                    releaseRefs = ::releaseOnce,
+                    finish = ::finish
+                )
             }
-
-            var lastFailure: String? = null
-            // Each attempt is tried at most once, in order; the first dispatched action ends the chain.
-            for (attempt in attempts) {
-                when (attempt) {
-                    is Attempt.Action -> {
-                        val node = refs.getOrNull(attempt.nodeIndex)
-                        if (node == null) {
-                            lastFailure = ReasonCodes.NODE_UNAVAILABLE
-                            continue
-                        }
-                        val ok = runCatching {
-                            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        }.getOrDefault(false)
-                        if (ok) {
-                            finish(ClickOutcome(true, attempt.method, null, SystemClock.uptimeMillis() - startedAt))
-                            return
-                        }
-                        lastFailure = ReasonCodes.CLICK_ACTION_RETURNED_FALSE
-                    }
-                    Attempt.Gesture -> {
-                        val failure = dispatchGestureTap(request)
-                        if (failure == null) {
-                            finish(ClickOutcome(true, ClickMethod.GESTURE, null, SystemClock.uptimeMillis() - startedAt))
-                            return
-                        }
-                        lastFailure = failure
-                    }
-                }
-            }
-            finish(ClickOutcome(false, null, lastFailure ?: ReasonCodes.CLICK_FAILED, SystemClock.uptimeMillis() - startedAt))
         } catch (e: Exception) {
-            finish(ClickOutcome(false, null, ReasonCodes.CLICK_FAILED, SystemClock.uptimeMillis() - startedAt))
+            fail(ReasonCodes.CLICK_FAILED)
+        }
+    }
+
+    private fun performActionClick(
+        request: ClickRequest,
+        nodeIndex: Int,
+        method: ClickMethod,
+        startedAt: Long,
+        finish: (ClickOutcome) -> Unit
+    ) {
+        val node = request.nodeRefs.getOrNull(nodeIndex)
+        if (node == null) {
+            finish(ClickOutcome(false, null, ReasonCodes.NODE_UNAVAILABLE, SystemClock.uptimeMillis() - startedAt))
+            return
+        }
+        val ok = runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+        val elapsed = SystemClock.uptimeMillis() - startedAt
+        if (ok) {
+            finish(ClickOutcome(true, method, null, elapsed))
+        } else {
+            finish(ClickOutcome(false, null, ReasonCodes.CLICK_ACTION_RETURNED_FALSE, elapsed))
         }
     }
 
     /**
-     * Returns null when the gesture was accepted by the system, otherwise a failure reason code.
-     * Coordinates are re-checked against screen bounds and the safe region before dispatch.
+     * Dispatches one tap at the verified candidate center. Coordinates are re-checked against the
+     * screen bounds and the safe region before dispatch. Calls [finish] asynchronously.
      */
-    private fun dispatchGestureTap(request: ClickRequest): String? {
-        if (gestureInFlight) return ReasonCodes.GESTURE_IN_FLIGHT
+    private fun dispatchGestureTap(
+        request: ClickRequest,
+        startedAt: Long,
+        releaseRefs: () -> Unit,
+        finish: (ClickOutcome) -> Unit
+    ) {
+        fun failNow(reason: String) {
+            finish(ClickOutcome(false, null, reason, SystemClock.uptimeMillis() - startedAt))
+        }
+        if (gestureInFlight) {
+            failNow(ReasonCodes.GESTURE_IN_FLIGHT)
+            return
+        }
         val bounds = request.candidate.bounds
         val screen = request.screen
-        if (bounds.width <= 0 || bounds.height <= 0) return ReasonCodes.UNCONFIRMED_CLICK_AREA
-        if (screen.widthPx <= 0 || screen.heightPx <= 0) return ReasonCodes.UNCONFIRMED_CLICK_AREA
+        if (bounds.width <= 0 || bounds.height <= 0) {
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
+        }
+        if (screen.widthPx <= 0 || screen.heightPx <= 0) {
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
+        }
         if (bounds.left < 0 || bounds.top < 0 || bounds.right > screen.widthPx || bounds.bottom > screen.heightPx) {
-            return ReasonCodes.UNCONFIRMED_CLICK_AREA
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
         }
         val cx = bounds.centerX
         val cy = bounds.centerY
         if (!IntRect(0, 0, screen.widthPx, screen.heightPx).contains(cx, cy)) {
-            return ReasonCodes.UNCONFIRMED_CLICK_AREA
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
         }
         val nx = cx.toDouble() / screen.widthPx
         val ny = cy.toDouble() / screen.heightPx
-        if (!request.safeRegion.containsNormalized(nx, ny)) return ReasonCodes.UNCONFIRMED_CLICK_AREA
+        if (!request.safeRegion.containsNormalized(nx, ny)) {
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
+        }
 
         val path = Path().apply { moveTo(cx.toFloat(), cy.toFloat()) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
             .build()
+
         gestureInFlight = true
+        val token = ++gestureToken
+        // Node references are no longer needed once the tap coordinates are fixed.
+        releaseRefs()
+
+        var settled = false
+        var timeoutRunnable: Runnable? = null
+        fun settle(terminal: GestureTerminal) {
+            if (settled) return
+            settled = true
+            timeoutRunnable?.let { handler.removeCallbacks(it) }
+            if (gestureToken == token) gestureInFlight = false
+            val resolved = GestureOutcomePolicy.resolve(terminal)
+            finish(
+                ClickOutcome(
+                    dispatched = resolved.dispatched,
+                    method = if (resolved.dispatched) ClickMethod.GESTURE else null,
+                    failureReason = resolved.failureReason,
+                    elapsedMs = SystemClock.uptimeMillis() - startedAt
+                )
+            )
+        }
+
+        val timeout = Runnable { settle(GestureTerminal.TIMEOUT) }
+        timeoutRunnable = timeout
+        handler.postDelayed(timeout, CoordinatorTiming.GESTURE_CALLBACK_TIMEOUT_MS)
+
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
-                gestureInFlight = false
+                settle(GestureTerminal.COMPLETED)
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                gestureInFlight = false
+                settle(GestureTerminal.CANCELLED)
             }
         }
-        val accepted = runCatching { service.dispatchGesture(gesture, callback, mainHandler) }.getOrDefault(false)
+        val accepted = runCatching { service.dispatchGesture(gesture, callback, handler) }.getOrDefault(false)
         if (!accepted) {
-            gestureInFlight = false
-            return ReasonCodes.GESTURE_REJECTED
+            settle(GestureTerminal.REJECTED)
         }
-        return null
     }
 
     private fun releaseRefs(refs: List<AccessibilityNodeInfo>) {
         (refs as? MutableList<AccessibilityNodeInfo>)?.clear()
     }
-
-    private fun failed(reason: String, startedAt: Long): ClickOutcome =
-        ClickOutcome(false, null, reason, SystemClock.uptimeMillis() - startedAt)
 }

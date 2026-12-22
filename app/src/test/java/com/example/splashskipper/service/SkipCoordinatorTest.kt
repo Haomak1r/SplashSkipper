@@ -1,0 +1,628 @@
+package com.example.splashskipper.service
+
+import android.view.accessibility.AccessibilityEvent
+import com.example.splashskipper.data.AppConfig
+import com.example.splashskipper.data.AppSettings
+import com.example.splashskipper.data.RecordResult
+import com.example.splashskipper.data.ReasonCodes
+import com.example.splashskipper.di.AppContainer
+import com.example.splashskipper.engine.CoordinatorTiming
+import com.example.splashskipper.engine.IntRect
+import com.example.splashskipper.engine.NodeClass
+import com.example.splashskipper.engine.ScreenInfo
+import com.example.splashskipper.engine.TimeSource
+import com.example.splashskipper.engine.UiNode
+import com.example.splashskipper.engine.UiSnapshot
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Integration tests that drive the real [SkipCoordinator] actor (Robolectric + real HandlerThread)
+ * with an injectable fake [CoordinatorGateway] and fake [ClickRunner].
+ *
+ * Covers:
+ *  - 1.1 click result watchdog: callback never arrives -> engine recovers, one record is written,
+ *    a later session can scan and click normally;
+ *  - 1.3 pending arm expiry -> later content-changed event rearms via tryArmFromContent;
+ *  - 1.3 launcher window events never read the root, never scan, never write records.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
+class SkipCoordinatorTest {
+    private val target = "com.example.target"
+    private val launcher = "com.example.launcher"
+    private val nowRef = AtomicLong(1_000L)
+    private val wallTime = 1_735_000_000_000L
+    private val containerSeq = AtomicInteger(0)
+
+    private var container: AppContainer? = null
+    private var coordinator: SkipCoordinator? = null
+
+    @After
+    fun tearDown() {
+        coordinator?.stop()
+        coordinator = null
+        ServiceRuntime.setFilterApplyFailed(false)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 6_000L, description: String = "condition", condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(10L)
+        }
+        fail("Timed out after ${timeoutMs}ms waiting for: $description")
+    }
+
+    private fun settingsFor(vararg packages: String): AppSettings = AppSettings(
+        consentAccepted = true,
+        consentVersion = 2,
+        masterEnabled = true,
+        apps = packages.associateWith { AppConfig(selected = true, autoClick = true, everMatchedInPreview = true) }
+    )
+
+    private fun newCoordinator(
+        gateway: FakeGateway,
+        runner: FakeClickRunner,
+        watchdogMs: Long = 250L,
+        feedbackNotifier: SkipFeedbackNotifier? = null
+    ): SkipCoordinator {
+        // Unique DataStore file per test: DataStore forbids two active instances on one file in
+        // the same JVM, and Robolectric tests share a process.
+        val appContainer = AppContainer(
+            RuntimeEnvironment.getApplication(),
+            "splash_skipper_test_${containerSeq.incrementAndGet()}"
+        )
+        container = appContainer
+        return SkipCoordinator(
+            container = appContainer,
+            gateway = gateway,
+            timeSource = TimeSource { nowRef.get() },
+            wallClock = { wallTime },
+            clickWatchdogMs = watchdogMs,
+            clickRunnerFactory = { runner },
+            feedbackNotifier = feedbackNotifier
+        ).also { coordinator = it }
+    }
+
+    private fun buildSnapshot(
+        pkg: String = target,
+        buttonText: String = "跳过广告",
+        includeButton: Boolean = true
+    ): UiSnapshot {
+        val screen = ScreenInfo(widthPx = 1080, heightPx = 2400, density = 3.0f)
+        val root = UiNode(
+            index = 0,
+            parentIndex = null,
+            childIndices = if (includeButton) listOf(1) else emptyList(),
+            depth = 0,
+            packageName = pkg,
+            className = "android.widget.FrameLayout",
+            nodeClass = NodeClass.CONTAINER,
+            text = "",
+            description = "",
+            viewId = "",
+            visibleToUser = true,
+            enabled = true,
+            clickable = false,
+            editable = false,
+            password = false,
+            bounds = IntRect(0, 0, 1080, 2400),
+            isRoot = true
+        )
+        val nodes = ArrayList<UiNode>()
+        nodes.add(root)
+        if (includeButton) {
+            nodes.add(
+                UiNode(
+                    index = 1,
+                    parentIndex = 0,
+                    childIndices = emptyList(),
+                    depth = 1,
+                    packageName = pkg,
+                    className = "android.widget.Button",
+                    nodeClass = NodeClass.BUTTON,
+                    text = buttonText,
+                    description = "",
+                    viewId = "",
+                    visibleToUser = true,
+                    enabled = true,
+                    clickable = true,
+                    editable = false,
+                    password = false,
+                    bounds = IntRect(820, 120, 1040, 240)
+                )
+            )
+        }
+        return UiSnapshot(rootPackage = pkg, screen = screen, nodes = nodes)
+    }
+
+    private fun skipSnapshot(pkg: String = target): UiSnapshot = buildSnapshot(pkg)
+
+    private fun rootedScan(
+        pkg: String = target,
+        snapshot: UiSnapshot = skipSnapshot(pkg)
+    ): GatewayScan = GatewayScan.Rooted(
+        rootPackageName = pkg,
+        screen = snapshot.screen,
+        extraction = ExtractionResult.Success(snapshot, ArrayList())
+    )
+
+    private fun idleMainLooper() {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    private fun sendWindow(pkg: String, className: String? = "SplashActivity") {
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        @Suppress("DEPRECATION")
+        event.packageName = pkg
+        @Suppress("DEPRECATION")
+        event.className = className
+        coordinator!!.onAccessibilityEvent(event)
+    }
+
+    private fun sendContent(pkg: String) {
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        @Suppress("DEPRECATION")
+        event.packageName = pkg
+        coordinator!!.onAccessibilityEvent(event)
+    }
+
+    @Test
+    fun clickOutcomeWatchdogRecoversEngineAndAllowsNextSession() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher; rootPkg = null }
+        val runner = FakeClickRunner()
+        // First click: the executor accepts the request but its callback NEVER arrives.
+        runner.responder = { _, _ -> }
+        val c = newCoordinator(gateway, runner, watchdogMs = 250L)
+
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        assertTrue(gateway.applied.last().containsAll(listOf(target, launcher)))
+
+        gateway.rootPkg = target
+        gateway.scan = rootedScan()
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "first click request") { runner.requests.size == 1 }
+        assertEquals(target, runner.requests[0].packageName)
+        assertEquals(false, runner.requests[0].gestureOnly)
+
+        val repo = container!!.recordsRepository
+        val recordsBeforeWatchdog = repo.state.value.records
+        assertTrue(
+            "no failure record should exist before the watchdog fires",
+            recordsBeforeWatchdog.none { it.reasonCode == ReasonCodes.CLICK_RESULT_UNKNOWN }
+        )
+
+        // Advance Robolectric's paused clock past the 250ms delayed watchdog message.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(300L))
+        // Watchdog fires: one CLICK_FAILED(CLICK_RESULT_UNKNOWN) record, session ends.
+        waitUntil(description = "watchdog CLICK_RESULT_UNKNOWN record") {
+            repo.state.value.records.any { it.reasonCode == ReasonCodes.CLICK_RESULT_UNKNOWN }
+        }
+        val failure = repo.state.value.records.first { it.reasonCode == ReasonCodes.CLICK_RESULT_UNKNOWN }
+        assertEquals(RecordResult.CLICK_FAILED, failure.result)
+        assertEquals(target, failure.packageName)
+        assertEquals(wallTime, failure.timestampMs)
+        assertNotNull(failure.ruleId)
+        assertEquals("STRONG_TEXT", failure.candidateType)
+        assertEquals(1, repo.state.value.records.size)
+
+        // Advance controllable session time past the click cooldown (5s) and answer the next click.
+        nowRef.addAndGet(5_001L)
+        runner.responder = { _, callback ->
+            callback(
+                ClickOutcome(
+                    dispatched = true,
+                    method = ClickMethod.ACTION_CLICK_SELF,
+                    failureReason = null,
+                    elapsedMs = 1L
+                )
+            )
+        }
+        sendWindow(launcher, "LauncherActivity")
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "second session click request") { runner.requests.size == 2 }
+        assertEquals(target, runner.requests[1].packageName)
+
+        waitUntil(description = "second click dispatched record") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED && it.packageName == target }
+        }
+        val records = repo.state.value.records
+        assertEquals(2, records.size)
+        assertEquals(1, records.count { it.reasonCode == ReasonCodes.CLICK_RESULT_UNKNOWN })
+        assertEquals(1, records.count { it.result == RecordResult.CLICK_DISPATCHED })
+    }
+
+    @Test
+    fun pendingArmExpiresSilentlyAndLaterContentEventRearms() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher; rootPkg = launcher }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner, watchdogMs = 250L)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine enabled while root is launcher") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+
+        // Cold start race: target window event arrives while root is still the launcher.
+        gateway.rootPkg = launcher
+        gateway.scan = GatewayScan.NoRoot
+        sendWindow(target, "SplashActivity")
+        Thread.sleep(120L) // let the engine process the window event and arm PendingArm
+
+        // Advance both the coordinator time source and Robolectric's paused clock in 100ms steps
+        // so every PendingArm re-check tick runs until the 600ms window expires silently.
+        repeat(9) {
+            nowRef.addAndGet(CoordinatorTiming.ARM_RETRY_INTERVAL_MS)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(CoordinatorTiming.ARM_RETRY_INTERVAL_MS))
+            Thread.sleep(40L)
+        }
+        assertTrue("pending arm expiry must not click", runner.requests.isEmpty())
+        assertTrue("pending arm expiry must be silent (no records)", container!!.recordsRepository.state.value.records.isEmpty())
+
+        // Root finally becomes the target; the same-package content-changed event re-arms the
+        // session through tryArmFromContent (the leave signal / null baseline was never consumed).
+        gateway.rootPkg = target
+        gateway.scan = rootedScan()
+        sendContent(target)
+        waitUntil(description = "content rearm click request") { runner.requests.size == 1 }
+        waitUntil(description = "click dispatched record") {
+            container!!.recordsRepository.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
+        }
+        val record = container!!.recordsRepository.state.value.records.single()
+        assertEquals(target, record.packageName)
+        assertEquals(RecordResult.CLICK_DISPATCHED, record.result)
+    }
+
+    @Test
+    fun launcherWindowEventsNeverReadRootScanOrWriteRecords() {
+        // Root is set to the target package on purpose: the launcher branch must return before any
+        // root read, proving it only consumes the window-switch event as a leave signal.
+        val gateway = FakeGateway().apply { launcherPkg = launcher; rootPkg = target; scan = rootedScan() }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.resetCounters()
+
+        sendWindow(launcher, "LauncherActivity")
+        waitUntil(description = "first launcher event processed") { gateway.rootReads.get() >= 0 && runner.requests.isEmpty() }
+        Thread.sleep(150L)
+        sendWindow(launcher, "FolderActivity")
+        Thread.sleep(150L)
+        sendWindow(launcher, "SearchActivity")
+        Thread.sleep(150L)
+
+        assertEquals("launcher events must not read rootInActiveWindow", 0, gateway.rootPackageReads.get())
+        assertEquals("launcher events must not scan/extract", 0, gateway.scanRootCalls.get())
+        assertTrue(runner.requests.isEmpty())
+        assertTrue(container!!.recordsRepository.state.value.records.isEmpty())
+    }
+
+    @Test
+    fun filterApplyFailureFlagIsSetAndClearsOnNextSuccessfulApply() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher; acceptPackages = false }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "failed filter apply reported to ServiceRuntime") {
+            gateway.applied.isNotEmpty() && ServiceRuntime.filterApplyFailed.value
+        }
+        assertTrue(gateway.applied.last().contains(target))
+
+        // Next successful apply (e.g. after user re-enables the service) clears the UI hint flag.
+        gateway.acceptPackages = true
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "successful filter apply clears flag") {
+            gateway.applied.size >= 2 && !ServiceRuntime.filterApplyFailed.value
+        }
+        assertFalse(ServiceRuntime.filterApplyFailed.value)
+    }
+
+    // ---------------------------------------------------------------- A: skip feedback Toast
+
+    @Test
+    fun previewToastUsesResolvedAppLabelAndCanBeDisabled() {
+        ShadowToast.reset()
+        val gateway = FakeGateway().apply {
+            launcherPkg = launcher
+            labels[target] = "示例应用"
+        }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        val previewSettings = AppSettings(
+            consentAccepted = true,
+            consentVersion = 2,
+            masterEnabled = true,
+            skipToastEnabled = true,
+            apps = mapOf(target to AppConfig(selected = true, autoClick = false, everMatchedInPreview = false))
+        )
+        c.onSettingsChanged(previewSettings)
+        waitUntil(description = "preview settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan()
+        sendWindow(target, "SplashActivity")
+        val repo = container!!.recordsRepository
+        waitUntil(description = "preview MATCH_ONLY record") {
+            repo.state.value.records.any { it.result == RecordResult.MATCH_ONLY && it.reasonCode == ReasonCodes.PREVIEW_MODE }
+        }
+        idleMainLooper()
+        assertEquals("已识别到「示例应用」的跳过按钮（仅识别，未点击）", ShadowToast.getTextOfLatestToast())
+        assertEquals(1, ShadowToast.shownToastCount())
+
+        // Turn the feedback setting off: the next preview session records but shows no Toast.
+        ShadowToast.reset()
+        val appliedBefore = gateway.applied.size
+        c.onSettingsChanged(previewSettings.copy(skipToastEnabled = false))
+        waitUntil(description = "settings with toast disabled applied") { gateway.applied.size > appliedBefore }
+        nowRef.addAndGet(901L) // pass the 800ms non-click re-entry debounce
+        sendWindow(launcher, "LauncherActivity")
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "second preview record") {
+            repo.state.value.records.count { it.result == RecordResult.MATCH_ONLY } == 2
+        }
+        idleMainLooper()
+        assertEquals("toast must stay silent when skipToastEnabled=false", 0, ShadowToast.shownToastCount())
+    }
+
+    @Test
+    fun verifiedGoneShowsSkipToastButDispatchedAloneDoesNot() {
+        ShadowToast.reset()
+        val gateway = FakeGateway().apply {
+            launcherPkg = launcher
+            labels[target] = "示例应用"
+        }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "auto settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan()
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "click request") { runner.requests.size == 1 }
+        val repo = container!!.recordsRepository
+        waitUntil(description = "CLICK_DISPATCHED record") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
+        }
+        idleMainLooper()
+        assertEquals("CLICK_DISPATCHED alone must not toast", 0, ShadowToast.shownToastCount())
+
+        // Verification runs 600ms after dispatch; the page now has no skip button anymore.
+        val gone = buildSnapshot(target, includeButton = false)
+        gateway.scan = rootedScan(target, gone)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(650L))
+        waitUntil(description = "record upgraded to CLICK_VERIFIED_GONE") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_VERIFIED_GONE }
+        }
+        idleMainLooper()
+        assertEquals(1, ShadowToast.shownToastCount())
+        assertEquals("已跳过「示例应用」的开屏广告", ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test
+    fun weakRulePreviewShowsConfirmationToast() {
+        ShadowToast.reset()
+        // In Debug unit tests RuleRepository injects the fixture weak-rule override for this package.
+        val weakPkg = RuntimeEnvironment.getApplication().packageName
+        val gateway = FakeGateway().apply {
+            launcherPkg = launcher
+            labels[weakPkg] = "自测应用"
+        }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(
+            AppSettings(
+                consentAccepted = true,
+                consentVersion = 2,
+                masterEnabled = true,
+                skipToastEnabled = true,
+                apps = mapOf(weakPkg to AppConfig(selected = true, autoClick = true, everMatchedInPreview = false))
+            )
+        )
+        waitUntil(description = "weak-rule settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(weakPkg)
+        }
+        gateway.rootPkg = weakPkg
+        gateway.scan = rootedScan(weakPkg, buildSnapshot(weakPkg, buttonText = "跳过"))
+        sendWindow(weakPkg, "SplashActivity")
+        waitUntil(description = "WEAK_RULE_NEEDS_PREVIEW record") {
+            container!!.recordsRepository.state.value.records.any { it.reasonCode == ReasonCodes.WEAK_RULE_NEEDS_PREVIEW }
+        }
+        idleMainLooper()
+        assertEquals(
+            "已识别到「自测应用」的跳过按钮，确认记录后可开启自动点击",
+            ShadowToast.getTextOfLatestToast()
+        )
+    }
+
+    // ---------------------------------------------------------------- 4.B per-app custom texts
+
+    @Test
+    fun customTextWeakRuleNeedsPreviewThenClicksWithOpaqueRuleId() {
+        // Keep rootPkg null while settings are applied so the foreground baseline is not primed to target.
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        val customSettings = AppSettings(
+            consentAccepted = true,
+            consentVersion = 2,
+            masterEnabled = true,
+            apps = mapOf(
+                target to AppConfig(
+                    selected = true,
+                    autoClick = true,
+                    everMatchedInPreview = false,
+                    customTexts = listOf("免广告")
+                )
+            )
+        )
+        c.onSettingsChanged(customSettings)
+        waitUntil(description = "custom text settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "免广告"))
+        sendWindow(target, "SplashActivity")
+        val repo = container!!.recordsRepository
+        waitUntil(description = "custom weak rule preview record") {
+            repo.state.value.records.any { it.result == RecordResult.MATCH_ONLY && it.packageName == target }
+        }
+        val preview = repo.state.value.records.first { it.result == RecordResult.MATCH_ONLY && it.packageName == target }
+        assertEquals(ReasonCodes.WEAK_RULE_NEEDS_PREVIEW, preview.reasonCode)
+        assertEquals("WEAK_TEXT", preview.candidateType)
+        assertEquals("custom-text-1", preview.ruleId)
+        assertFalse("record ruleId must not contain the user's raw text", preview.ruleId!!.contains("免广告"))
+        assertTrue("weak custom rule must not click before a preview match", runner.requests.isEmpty())
+
+        // After the preview match unlocked weak auto clicks, the next session clicks the parent button.
+        nowRef.addAndGet(901L) // pass the 800ms non-click re-entry debounce
+        sendWindow(launcher, "LauncherActivity")
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "custom weak rule click request") { runner.requests.size == 1 }
+        val request = runner.requests[0]
+        assertEquals(target, request.packageName)
+        assertEquals("custom-text-1", request.candidate.ruleId)
+        assertEquals("WEAK_TEXT", request.candidate.candidateType.name)
+        assertTrue(request.candidate.isWeak)
+        waitUntil(description = "custom weak rule dispatched record") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED && it.packageName == target }
+        }
+        val dispatched = repo.state.value.records.first { it.result == RecordResult.CLICK_DISPATCHED && it.packageName == target }
+        assertEquals("custom-text-1", dispatched.ruleId)
+        assertEquals("WEAK_TEXT", dispatched.candidateType)
+    }
+
+    @Test
+    fun customTextForOneAppDoesNotMatchAnotherApp() {
+        val other = "com.example.other"
+        // Keep rootPkg null while settings are applied so the foreground baseline is not primed to other.
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(
+            AppSettings(
+                consentAccepted = true,
+                consentVersion = 2,
+                masterEnabled = true,
+                apps = mapOf(
+                    target to AppConfig(selected = true, autoClick = true, everMatchedInPreview = true, customTexts = listOf("免广告")),
+                    other to AppConfig(selected = true, autoClick = true, everMatchedInPreview = true)
+                )
+            )
+        )
+        waitUntil(description = "settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().containsAll(listOf(target, other, launcher))
+        }
+        gateway.rootPkg = other
+        gateway.scan = rootedScan(other, buildSnapshot(other, buttonText = "免广告"))
+        gateway.resetCounters()
+        sendWindow(other, "SplashActivity")
+        waitUntil(description = "other app scanned once") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(150L)
+        assertTrue("custom text configured for another app must not click", runner.requests.isEmpty())
+        assertTrue("custom text configured for another app must not match", container!!.recordsRepository.state.value.records.isEmpty())
+    }
+
+    private class FakeGateway : CoordinatorGateway {
+        override val servicePackageName: String = "com.example.splashskipper"
+
+        @Volatile
+        var rootPkg: String? = null
+
+        @Volatile
+        var scan: GatewayScan = GatewayScan.NoRoot
+
+        @Volatile
+        var launcherPkg: String? = null
+
+        @Volatile
+        var acceptPackages: Boolean = true
+
+        val labels = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val applied = CopyOnWriteArrayList<List<String>>()
+        val rootReads = AtomicInteger(0)
+        val rootPackageReads = AtomicInteger(0)
+        val scanRootCalls = AtomicInteger(0)
+
+        override val rootPackageName: String?
+            get() {
+                rootReads.incrementAndGet()
+                rootPackageReads.incrementAndGet()
+                return rootPkg
+            }
+
+        override fun scanRoot(): GatewayScan {
+            scanRootCalls.incrementAndGet()
+            return scan
+        }
+
+        override fun updateEventPackages(packages: Array<String>): Boolean {
+            applied.add(packages.toList())
+            return acceptPackages
+        }
+
+        override fun defaultLauncherPackage(): String? = launcherPkg
+
+        override fun resolveAppLabel(packageName: String): String? = labels[packageName]
+
+        fun resetCounters() {
+            rootReads.set(0)
+            rootPackageReads.set(0)
+            scanRootCalls.set(0)
+            applied.clear()
+        }
+    }
+
+    private class FakeClickRunner : ClickRunner {
+        val requests = CopyOnWriteArrayList<ClickRequest>()
+
+        @Volatile
+        var responder: (ClickRequest, (ClickOutcome) -> Unit) -> Unit = { _, _ -> }
+
+        override fun execute(request: ClickRequest, callback: (ClickOutcome) -> Unit) {
+            requests.add(request)
+            responder(request, callback)
+        }
+    }
+}

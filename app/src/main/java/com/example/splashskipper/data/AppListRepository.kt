@@ -3,6 +3,7 @@ package com.example.splashskipper.data
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +62,19 @@ class AppListRepository(private val context: Context) {
         component = ComponentName(context.packageName, "com.example.splashskipper.debug.FixtureActivity")
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
+
+    /**
+     * Resolves the default launcher package via the MAIN + HOME intent declared in <queries>.
+     * The launcher package is only used as a "user left the app" signal; its content is never
+     * read. Returns null when the launcher cannot be resolved.
+     */
+    fun defaultLauncherPackage(): String? {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = runCatching {
+            context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrNull() ?: return null
+        return resolved.activityInfo?.packageName?.takeIf { it.isNotBlank() }
+    }
 }
 
 /**
@@ -71,17 +85,21 @@ class AppIconLoader(context: Context) {
     private val appContext = context.applicationContext
     private val cache = LruCache<String, ImageBitmap>(MAX_CACHED_ICONS)
 
-    fun peek(packageName: String): ImageBitmap? = cache.get(packageName)
+    private fun cacheKey(packageName: String, sizePx: Int): String = "$packageName@$sizePx"
+
+    fun peek(packageName: String, sizePx: Int = ICON_SIZE_PX): ImageBitmap? =
+        cache.get(cacheKey(packageName, sizePx))
 
     suspend fun load(packageName: String, sizePx: Int = ICON_SIZE_PX): ImageBitmap? {
-        cache.get(packageName)?.let { return it }
+        val key = cacheKey(packageName, sizePx)
+        cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
-            cache.get(packageName)?.let { return@withContext it }
+            cache.get(key)?.let { return@withContext it }
             val bitmap: Bitmap? = runCatching {
                 val drawable = appContext.packageManager.getApplicationIcon(packageName)
                 drawable.toBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             }.getOrNull()
-            bitmap?.let { bmp -> bmp.asImageBitmap().also { cache.put(packageName, it) } }
+            bitmap?.let { bmp -> bmp.asImageBitmap().also { cache.put(key, it) } }
         }
     }
 

@@ -68,6 +68,45 @@ class RuleEngineTest {
     }
 
     @Test
+    fun extendedRealWorldSkipVariantsAreStrongText() {
+        val variants = listOf(
+            // New conservative variants added in feature F:
+            "跳过此广告", "跳过本广告", "跳过此开屏广告",
+            "跳过 广告", "跳过　广告", "跳过 开屏 广告",
+            "跳过广告（5s）", "跳过广告 5", "跳过广告 5s", "跳过广告(5秒)",
+            "跳过 5s 广告", "跳过5秒广告", "跳过 5s 开屏广告",
+            "Skip Ad ›", "Skip Ad >", "Skip Ad »", "Skip Ad →",
+            "Skip>", "Skip >", "Skip ›", "SKIP AD", "SkipAd"
+        )
+        for (variant in variants) {
+            val outcome = engine.evaluate(TARGET, singleClickable(variant), rules)
+            assertTrue(
+                "variant [$variant] should be a strong click candidate, got $outcome",
+                outcome is EvalOutcome.ClickCandidateFound
+            )
+            val candidate = (outcome as EvalOutcome.ClickCandidateFound).candidate
+            assertEquals("variant [$variant]", CandidateType.STRONG_TEXT, candidate.candidateType)
+            assertFalse("variant [$variant] must not be weak", candidate.isWeak)
+            assertEquals(ClickOutlet.Self(1), candidate.outlet)
+            assertEquals(85, candidate.score)
+            assertEquals(rules.ruleId, candidate.ruleId)
+        }
+    }
+
+    @Test
+    fun extendedVariantsDoNotOvermatchAmbiguousLabels() {
+        val negatives = listOf(
+            "跳过", "Skip", "skip", "Skip it", "Skip > now", "跳过广告。",
+            "立即跳过", "跳过引导", "跳过教程", "跳过 3 步", "跳过 0s", "跳过 31s",
+            "跳过广告 0", "跳过广告 31", "跳过 100s 广告", "跳过 广告领取", "SKIP AD 99"
+        )
+        for (text in negatives) {
+            val outcome = engine.evaluate(TARGET, singleClickable(text), rules)
+            assertTrue("text [$text] must not match as strong text, got $outcome", outcome is EvalOutcome.NoMatch)
+        }
+    }
+
+    @Test
     fun bareSkipAndCloseLabelsNeverClickByDefault() {
         for (text in listOf("跳过", "关闭", "×", "✕", "x", "X")) {
             val outcome = engine.evaluate(TARGET, singleClickable(text), rules)
@@ -330,5 +369,145 @@ class RuleEngineTest {
         assertEquals(CandidateType.VIEW_ID, weakIdCandidate.candidateType)
         assertFalse(weakIdCandidate.isWeak)
         assertEquals(120, weakIdCandidate.score) // 70 viewId + 35 weak text + 15 self
+    }
+
+    // ---------------------------------------------------------------- 4.B per-app custom texts
+
+    @Test
+    fun customTextsAreWeakLiteralRulesMatchingTextAndDescription() {
+        val custom = rules.withCustomTexts(listOf("免广告", "VIP 免广告"))
+        assertEquals(2, custom.customWeakText.size)
+        assertEquals(listOf("custom-text-1", "custom-text-2"), custom.customWeakText.map { it.ruleId })
+        assertFalse("custom texts must not enable the pack's global weak labels", custom.allowWeakText)
+        assertEquals(CUSTOM_TEXT_MIN_SCORE, custom.minScore)
+
+        val textOutcome = engine.evaluate(TARGET, singleClickable("免广告"), custom)
+        assertTrue(textOutcome is EvalOutcome.ClickCandidateFound)
+        val textCandidate = (textOutcome as EvalOutcome.ClickCandidateFound).candidate
+        assertEquals(CandidateType.WEAK_TEXT, textCandidate.candidateType)
+        assertTrue(textCandidate.isWeak)
+        assertEquals(50, textCandidate.score) // 35 weak text + 15 clickable self
+        assertEquals("custom-text-1", textCandidate.ruleId)
+        assertFalse("ruleId must never contain the user's raw text", textCandidate.ruleId.contains("免广告"))
+
+        val second = engine.evaluate(TARGET, singleClickable("VIP 免广告"), custom)
+        assertTrue(second is EvalOutcome.ClickCandidateFound)
+        val secondCandidate = (second as EvalOutcome.ClickCandidateFound).candidate
+        assertEquals("custom-text-2", secondCandidate.ruleId)
+        assertTrue(secondCandidate.isWeak)
+        assertFalse(secondCandidate.ruleId.contains("VIP"))
+
+        // Normalization: full-width characters (NFKC), letter case and whitespace runs collapse.
+        for (variant in listOf("VIP 免广告", "ｖｉｐ　免广告", "  vip   免广告  ", "Vip 免\u200B广告")) {
+            val outcome = engine.evaluate(TARGET, singleClickable(variant), custom)
+            assertTrue("normalized variant [$variant] should match, got $outcome", outcome is EvalOutcome.ClickCandidateFound)
+            val candidate = (outcome as EvalOutcome.ClickCandidateFound).candidate
+            assertEquals("variant [$variant]", CandidateType.WEAK_TEXT, candidate.candidateType)
+            assertEquals("variant [$variant]", "custom-text-2", candidate.ruleId)
+            assertTrue(candidate.isWeak)
+        }
+
+        // contentDescription is matched too, as a weak description signal (30 + 15 = 45).
+        val descOutcome = engine.evaluate(TARGET, singleClickable("", desc = "ＶＩＰ　免广告"), custom)
+        assertTrue(descOutcome is EvalOutcome.ClickCandidateFound)
+        val descCandidate = (descOutcome as EvalOutcome.ClickCandidateFound).candidate
+        assertEquals(CandidateType.WEAK_DESCRIPTION, descCandidate.candidateType)
+        assertTrue(descCandidate.isWeak)
+        assertEquals(45, descCandidate.score)
+        assertEquals("custom-text-2", descCandidate.ruleId)
+
+        // The literal is quoted (RE2/J Pattern.quote): regex metacharacters are matched literally.
+        val literal = rules.withCustomTexts(listOf("免广告(限时)"))
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告（限时）"), literal) is EvalOutcome.ClickCandidateFound)
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告限时"), literal) is EvalOutcome.NoMatch)
+        val star = rules.withCustomTexts(listOf("免*广告"))
+        assertTrue(engine.evaluate(TARGET, singleClickable("免*广告"), star) is EvalOutcome.ClickCandidateFound)
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告"), star) is EvalOutcome.NoMatch)
+        // Whole-string matching only: extra trailing text does not match.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告领取"), custom) is EvalOutcome.NoMatch)
+    }
+
+    @Test
+    fun customTextMatchesClickableParentOutletAtWeakThreshold() {
+        val custom = rules.withCustomTexts(listOf("免广告"))
+        val root = TestFixtures.root(childIndices = listOf(1), clickable = false)
+        val parent = TestFixtures.node(
+            1, 0, childIndices = listOf(2), text = "", clickable = true,
+            bounds = IntRect(860, 100, 1060, 210), className = "android.widget.Button"
+        )
+        val child = TestFixtures.node(2, 1, text = "免广告", clickable = false)
+        val outcome = engine.evaluate(TARGET, TestFixtures.snapshot(root, parent, child), custom)
+        assertTrue("custom weak text on a button child should use the parent outlet, got $outcome", outcome is EvalOutcome.ClickCandidateFound)
+        val candidate = (outcome as EvalOutcome.ClickCandidateFound).candidate
+        assertEquals(ClickOutlet.Parent(1), candidate.outlet)
+        assertEquals(CandidateType.WEAK_TEXT, candidate.candidateType)
+        assertTrue(candidate.isWeak)
+        assertEquals(40, candidate.score) // 35 weak text + 5 clickable parent
+        assertEquals("custom-text-1", candidate.ruleId)
+
+        // Gesture-only custom weak candidates score 35 < 40 and stay conservative.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", clickable = false), custom) is EvalOutcome.NoMatch)
+    }
+
+    @Test
+    fun customTextsDoNotBypassSafetyGatesAndRemainWeakGated() {
+        val custom = rules.withCustomTexts(listOf("免广告"))
+
+        // Dangerous word in the candidate's own description vetoes the custom match.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", desc = "立即下载"), custom) is EvalOutcome.NoMatch)
+        // Dangerous word in the candidate's limited context (child) vetoes it too.
+        val root = TestFixtures.root(childIndices = listOf(1))
+        val candidate = TestFixtures.node(1, 0, childIndices = listOf(2), text = "免广告", clickable = true)
+        val child = TestFixtures.node(2, 1, text = "领取", bounds = IntRect(890, 130, 950, 170))
+        assertTrue(engine.evaluate(TARGET, TestFixtures.snapshot(root, candidate, child), custom) is EvalOutcome.NoMatch)
+        // A custom text that is itself a dangerous word can never be clicked.
+        val dangerousCustom = rules.withCustomTexts(listOf("下载"))
+        assertTrue(engine.evaluate(TARGET, singleClickable("下载"), dangerousCustom) is EvalOutcome.NoMatch)
+        // Safe region, size and fullscreen gates still apply.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", bounds = IntRect(100, 120, 260, 190)), custom) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", bounds = TestFixtures.FULL_SCREEN), custom) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", visible = false), custom) is EvalOutcome.NoMatch)
+
+        // Weak-rule preview gating: a custom hit is weak, so ActionGate requires one preview first.
+        val hit = engine.evaluate(TARGET, singleClickable("免广告"), custom)
+        assertTrue(hit is EvalOutcome.ClickCandidateFound)
+        val candidateHit = (hit as EvalOutcome.ClickCandidateFound).candidate
+        assertTrue(candidateHit.isWeak)
+        assertEquals(
+            ActionGate.WEAK_NEEDS_PREVIEW,
+            ActionGatePolicy.decide(selected = true, autoClick = true, everMatchedInPreview = false, candidateIsWeak = candidateHit.isWeak)
+        )
+        assertEquals(
+            ActionGate.PREVIEW_ONLY,
+            ActionGatePolicy.decide(selected = true, autoClick = false, everMatchedInPreview = true, candidateIsWeak = candidateHit.isWeak)
+        )
+        assertEquals(
+            ActionGate.AUTO_CLICK,
+            ActionGatePolicy.decide(selected = true, autoClick = true, everMatchedInPreview = true, candidateIsWeak = candidateHit.isWeak)
+        )
+
+        // Adding custom texts never enables the pack's bare weak labels ("跳过", "关闭", "×").
+        for (label in listOf("跳过", "关闭", "×")) {
+            assertTrue("bare [$label] must stay unmatched", engine.evaluate(TARGET, singleClickable(label), custom) is EvalOutcome.NoMatch)
+        }
+        // An empty custom list is a no-op: minScore / allowWeakText / patterns are unchanged.
+        val unchanged = rules.withCustomTexts(emptyList())
+        assertEquals(rules.minScore, unchanged.minScore)
+        assertEquals(rules.allowWeakText, unchanged.allowWeakText)
+        assertTrue(unchanged.customWeakText.isEmpty())
+    }
+
+    @Test
+    fun customTextsDoNotMatchOtherAppsUsingBaseRules() {
+        val customForTarget = rules.withCustomTexts(listOf("免广告"))
+        val otherSnapshot = singleClickable("免广告", pkg = TestFixtures.OTHER, rootPkg = TestFixtures.OTHER)
+        // Base rules (what every other package receives) never match the custom text.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告"), rules) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TestFixtures.OTHER, otherSnapshot, rules) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TestFixtures.OTHER, otherSnapshot, rules.withCustomTexts(emptyList())) is EvalOutcome.NoMatch)
+        // Only the configured app's effective rules recognize it.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告"), customForTarget) is EvalOutcome.ClickCandidateFound)
+        // And the configured app's rules do not make the same text match a different package's node.
+        assertTrue(engine.evaluate(TARGET, singleClickable("免广告", pkg = TestFixtures.OTHER, rootPkg = TARGET), customForTarget) is EvalOutcome.NoMatch)
     }
 }

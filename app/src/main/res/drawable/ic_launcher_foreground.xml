@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    Adaptive icon foreground: a soft countdown ring (launch window) with a bright double
+    fast-forward "skip" glyph inside. All artwork stays inside a 55dp circle centered at (54,54),
+    well within the 66/108dp adaptive-icon safe zone, so circular, squircle and rounded-square
+    masks never clip it on a 108x108 canvas.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Countdown ring: radius 25, stroke 4.5 -> outer radius 27.25 (< 33 safe radius). -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M32,34 L58,54 L32,74 Z" />
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,29 a25,25 0 1,1 0,50 a25,25 0 1,1 0,-50"
+        android:strokeColor="@color/ic_launcher_ring"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.5" />
+    <!-- Double fast-forward triangles: x 37..71, y 40..68; farthest corner ~22dp from center. -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M62,34 L62,74 L70,74 L70,34 Z" />
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M37,40 L52,54 L37,68 Z" />
+    <path
+        android:fillColor="@color/ic_launcher_foreground"
+        android:pathData="M56,40 L71,54 L56,68 Z" />
 </vector>

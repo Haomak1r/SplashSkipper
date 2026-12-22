@@ -3,21 +3,23 @@ package com.example.splashskipper.engine
 /**
  * Pure Kotlin launch-session state machine.
  *
- * Design notes / limitations (important):
- * - The service receives events only for packages listed in AccessibilityServiceInfo.packageNames
- *   (the user whitelist). Transitions through non-whitelisted apps (launcher, other apps) are
- *   invisible to us. Therefore, after a session for package P ends, further window-state events
- *   from P are treated as internal Activity switches and do NOT re-arm a session. A session for P
- *   re-arms only when:
+ * Design notes / limitations:
+ * - The service receives events for the whitelist plus the default launcher package (used only as
+ *   a "user left the app" signal). Transitions through other non-whitelisted apps are still
+ *   invisible, so after a session for package P ends, further events from P are treated as
+ *   internal Activity switches and do NOT re-arm. A session for P re-arms when:
  *     1. another whitelisted package becomes foreground, or
- *     2. the screen was turned off and the user came back (onScreenOff), or
- *     3. the service/master switch was restarted and the app is entered from a non-whitelisted
+ *     2. the default launcher becomes foreground (onLeftForeground), or
+ *     3. the screen was turned off and the user came back (onScreenOff), or
+ *     4. the service/master switch was restarted and the app is entered from a non-whitelisted
  *        foreground (lastForegroundPackage is primed to the current foreground on enable).
  *   This is deliberately conservative: in ambiguous cases we prefer missing a skip over clicking
  *   outside the launch window.
- * - We never claim to classify cold vs warm launches perfectly; an app entering the foreground
- *   when lastForegroundPackage differs (or after background reset) always gets the full launch
- *   window. Time source is injected for tests.
+ * - Cooldown: only a real click attempt (EndReason.CLICK_ATTEMPTED) gets the >= 5s click cooldown.
+ *   Every other way a session ends gets only a short re-entry debounce.
+ * - Per-session action budget: one primary action (ACTION_CLICK or gesture) and, only when an
+ *   ACTION_CLICK was not accepted, one gesture downgrade after a fresh stable re-confirmation.
+ * - Time source is injected for tests (uptimeMillis in production).
  */
 fun interface TimeSource {
     fun nowMs(): Long
@@ -25,7 +27,7 @@ fun interface TimeSource {
 
 /**
  * All values are calibratable initial values. cooldownMs is clamped to at least
- * [SessionTracker.MIN_CLICK_COOLDOWN_MS] (the "click cooldown >= 5000 ms" requirement).
+ * [SessionTracker.MIN_CLICK_COOLDOWN_MS] for CLICK_ATTEMPTED.
  */
 data class SessionTiming(
     val launchWindowMs: Long = 7000L,
@@ -48,6 +50,8 @@ enum class EndReason {
     CLICK_ATTEMPTED,
     PREVIEW_MATCHED,
     SAFETY_ABORT,
+    AMBIGUOUS_TARGETS,
+    TRANSIENT_FAILURE,
     WHITELIST_REMOVED,
     DISABLED,
     SERVICE_STOPPED,
@@ -74,7 +78,16 @@ data class ActiveSession(
     val timing: SessionTiming,
     var scans: Int = 0,
     var lastScanAtMs: Long = Long.MIN_VALUE,
-    var clickAttempted: Boolean = false
+    /** True once the primary action (ACTION_CLICK or the initial gesture) was attempted. */
+    var clickAttempted: Boolean = false,
+    /** Number of actions attempted in this session: 0, 1 (primary), or 2 (primary + gesture downgrade). */
+    var actionAttempts: Int = 0,
+    /** Set only when the primary ACTION_CLICK returned false; allows rescans for one gesture. */
+    var gestureFallbackAllowed: Boolean = false,
+    /** Scan count at the moment fallback was allowed; a fresh scan must happen before the gesture. */
+    var gestureFallbackBaselineScans: Int = -1,
+    /** True once the single gesture downgrade was attempted; no further actions are possible. */
+    var gestureAttempted: Boolean = false
 )
 
 sealed interface TrackerEvent {
@@ -114,8 +127,13 @@ sealed interface ScanPermit {
 
 class SessionTracker(
     private val defaultTiming: SessionTiming = SessionTiming(),
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    private val nonClickDebounceMs: Long = NON_CLICK_REARM_DEBOUNCE_MS
 ) {
+    init {
+        require(nonClickDebounceMs >= 0) { "nonClickDebounceMs must be >= 0" }
+    }
+
     private var enabled: Boolean = enabled
     private val whitelist = LinkedHashSet<String>()
     private val cooldownUntilMs = HashMap<String, Long>()
@@ -204,6 +222,19 @@ class SessionTracker(
     }
 
     /**
+     * The default launcher became foreground: the user left the current app. Ends any active
+     * session without recording and resets the foreground baseline so the next entry (window or
+     * content event) of the same package can arm again.
+     */
+    fun onLeftForeground(now: Long): TrackerEvent.Ended? {
+        if (!enabled) return null
+        lastForegroundPackage = null
+        rearmAfterBackground = true
+        val active = session ?: return null
+        return endActiveLocked(active, EndReason.LEFT_FOREGROUND, now)
+    }
+
+    /**
      * Content-changed events only ask the coordinator to consider a scan; throttling and scan
      * counting happen in [tryAcquireScan].
      */
@@ -213,9 +244,39 @@ class SessionTracker(
         val active = session ?: return false
         if (active.packageName != packageName) return false
         if (rootPackageName != null && rootPackageName != packageName) return false
-        if (active.clickAttempted) return false
         if (now >= active.deadlineAtMs) return false
-        return true
+        val canContinue = active.actionAttempts == 0 ||
+            (active.gestureFallbackAllowed && !active.gestureAttempted)
+        return canContinue
+    }
+
+    /**
+     * Conservative content-driven arming used when an app is re-entered after the launcher was
+     * seen (or after another whitelisted app). If the same package was already the foreground
+     * without any leave signal, this returns [TrackerEvent.None].
+     */
+    fun tryArmFromContent(
+        packageName: String,
+        rootPackageName: String?,
+        now: Long,
+        timing: SessionTiming = defaultTiming
+    ): TrackerEvent {
+        if (!enabled) return TrackerEvent.None
+        if (packageName !in whitelist) return TrackerEvent.None
+        if (rootPackageName != packageName) return TrackerEvent.None
+        if (session != null) return TrackerEvent.None
+
+        val sameForeground = lastForegroundPackage == packageName && !rearmAfterBackground
+        if (sameForeground) {
+            rearmAfterBackground = false
+            return TrackerEvent.None
+        }
+        // A rejected re-entry during the short debounce must not swallow the leave signal: a later
+        // content event (after the debounce) can still arm from the same leave.
+        if (isInCooldown(packageName, now)) return TrackerEvent.None
+        lastForegroundPackage = packageName
+        rearmAfterBackground = false
+        return startSessionLocked(packageName, null, now, timing)
     }
 
     fun tryAcquireScan(sessionId: Long, now: Long): ScanPermit {
@@ -226,7 +287,10 @@ class SessionTracker(
             endActiveLocked(active, EndReason.TIMEOUT, now)
             return ScanPermit.Denied(ScanDenyReason.EXPIRED)
         }
-        if (active.clickAttempted) return ScanPermit.Denied(ScanDenyReason.CLICK_ALREADY_ATTEMPTED)
+        val awaitingGesture = active.gestureFallbackAllowed && !active.gestureAttempted
+        if (active.actionAttempts > 0 && !awaitingGesture) {
+            return ScanPermit.Denied(ScanDenyReason.CLICK_ALREADY_ATTEMPTED)
+        }
         if (active.scans >= active.timing.maxScans) {
             endActiveLocked(active, EndReason.MAX_SCANS_REACHED, now)
             return ScanPermit.Denied(ScanDenyReason.MAX_SCANS_REACHED)
@@ -252,16 +316,54 @@ class SessionTracker(
         )
     }
 
-    /** Marks the single click attempt for this session. Returns false if not allowed. */
+    /** Marks the single primary click/gesture attempt for this session. Returns false if not allowed. */
     fun markClickAttempted(sessionId: Long, now: Long): Boolean {
         if (!enabled) return false
         val active = session ?: return false
-        if (active.id != sessionId || active.clickAttempted) return false
+        if (active.id != sessionId || active.clickAttempted || active.actionAttempts > 0) return false
         if (now >= active.deadlineAtMs) {
             endActiveLocked(active, EndReason.TIMEOUT, now)
             return false
         }
         active.clickAttempted = true
+        active.actionAttempts = 1
+        return true
+    }
+
+    /**
+     * Called only when the primary ACTION_CLICK returned false. Re-enables scanning inside the
+     * remaining launch window so the coordinator can re-confirm the candidate and, if stable,
+     * perform exactly one gesture downgrade.
+     */
+    fun allowGestureFallback(sessionId: Long, now: Long): Boolean {
+        if (!enabled) return false
+        val active = session ?: return false
+        if (active.id != sessionId) return false
+        if (now >= active.deadlineAtMs) return false
+        if (!active.clickAttempted || active.actionAttempts != 1) return false
+        if (active.gestureFallbackAllowed || active.gestureAttempted) return false
+        active.gestureFallbackAllowed = true
+        active.gestureFallbackBaselineScans = active.scans
+        return true
+    }
+
+    /**
+     * Marks the single gesture downgrade action. Requires at least one fresh scan after fallback
+     * was allowed (never dispatch from stale coordinates) and guarantees total actions <= 2.
+     */
+    fun markGestureAttempted(sessionId: Long, now: Long): Boolean {
+        if (!enabled) return false
+        val active = session ?: return false
+        if (active.id != sessionId) return false
+        if (now >= active.deadlineAtMs) {
+            endActiveLocked(active, EndReason.TIMEOUT, now)
+            return false
+        }
+        if (!active.gestureFallbackAllowed || active.gestureAttempted) return false
+        if (active.actionAttempts != 1) return false
+        if (active.scans <= active.gestureFallbackBaselineScans) return false
+        active.gestureAttempted = true
+        active.actionAttempts = 2
         return true
     }
 
@@ -304,7 +406,7 @@ class SessionTracker(
         return ended
     }
 
-    /** Test/diagnostic helper: remaining cooldown for a package at [now]. */
+    /** Test/diagnostic helper: remaining cooldown/debounce for a package at [now]. */
     fun cooldownRemainingMs(packageName: String, now: Long): Long {
         val until = cooldownUntilMs[packageName] ?: return 0L
         return (until - now).coerceAtLeast(0L)
@@ -336,8 +438,12 @@ class SessionTracker(
 
     private fun endActiveLocked(active: ActiveSession, reason: EndReason, now: Long): TrackerEvent.Ended {
         if (session === active) session = null
-        val cooldown = maxOf(active.timing.cooldownMs, MIN_CLICK_COOLDOWN_MS)
-        val until = now + cooldown
+        val delayMs = if (reason == EndReason.CLICK_ATTEMPTED) {
+            maxOf(active.timing.cooldownMs, MIN_CLICK_COOLDOWN_MS)
+        } else {
+            nonClickDebounceMs
+        }
+        val until = now + delayMs
         val existing = cooldownUntilMs[active.packageName]
         if (existing == null || until > existing) {
             cooldownUntilMs[active.packageName] = until
@@ -346,7 +452,10 @@ class SessionTracker(
     }
 
     companion object {
-        /** Click / post-session cooldown lower bound (initial value, calibratable). */
+        /** Click cooldown lower bound for CLICK_ATTEMPTED (initial value, calibratable). */
         const val MIN_CLICK_COOLDOWN_MS = 5000L
+
+        /** Short re-entry debounce for every non-click way a session ends (initial value, calibratable). */
+        const val NON_CLICK_REARM_DEBOUNCE_MS = 800L
     }
 }

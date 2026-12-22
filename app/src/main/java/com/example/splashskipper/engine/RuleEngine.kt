@@ -87,7 +87,13 @@ object ScoreWeights {
 
 class RuleEngine(private val config: EngineConfig = EngineConfig()) {
 
-    private data class Signal(val type: CandidateType, val score: Int, val weak: Boolean)
+    /** [ruleId] overrides the pack rule id (used by user-defined custom weak texts); never raw text. */
+    private data class Signal(
+        val type: CandidateType,
+        val score: Int,
+        val weak: Boolean,
+        val ruleId: String? = null
+    )
     private data class OutletResolution(val outlet: ClickOutlet?, val abort: AbortReason? = null)
 
     fun evaluate(targetPackage: String, snapshot: UiSnapshot, rules: EffectiveRules): EvalOutcome {
@@ -179,7 +185,7 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
             candidates += ClickCandidate(
                 nodeIndex = node.index,
                 outlet = outlet,
-                ruleId = rules.ruleId,
+                ruleId = primary.ruleId ?: rules.ruleId,
                 candidateType = primary.type,
                 isWeak = isWeak,
                 score = score,
@@ -208,6 +214,12 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         if (rules.allowWeakText && rules.weakText.any { it.matches(text) }) {
             return Signal(CandidateType.WEAK_TEXT, ScoreWeights.WEAK_TEXT, weak = true)
         }
+        // Per-app custom texts are always evaluated as weak literal rules (independent of the
+        // pack's allowWeakText switch); they never widen matching for any other package.
+        val custom = rules.customWeakText.firstOrNull { it.pattern.matches(text) }
+        if (custom != null) {
+            return Signal(CandidateType.WEAK_TEXT, ScoreWeights.WEAK_TEXT, weak = true, ruleId = custom.ruleId)
+        }
         return null
     }
 
@@ -218,6 +230,10 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         }
         if (rules.allowWeakText && rules.weakText.any { it.matches(description) }) {
             return Signal(CandidateType.WEAK_DESCRIPTION, ScoreWeights.WEAK_DESCRIPTION, weak = true)
+        }
+        val custom = rules.customWeakText.firstOrNull { it.pattern.matches(description) }
+        if (custom != null) {
+            return Signal(CandidateType.WEAK_DESCRIPTION, ScoreWeights.WEAK_DESCRIPTION, weak = true, ruleId = custom.ruleId)
         }
         return null
     }

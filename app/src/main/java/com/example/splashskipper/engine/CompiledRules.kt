@@ -16,6 +16,21 @@ data class SafeRegion(
         nx >= left && nx <= right && ny >= top && ny <= bottom
 }
 
+/** Maximum number of user-defined custom texts considered for one app (mirrors CustomTextRules). */
+const val MAX_CUSTOM_WEAK_TEXTS = 5
+
+/**
+ * Minimum score for an app that has user-defined weak custom texts: weak text (35) + clickable
+ * parent (5) = 40 still passes, while weak gesture-only labels (35) stay below the threshold.
+ */
+const val CUSTOM_TEXT_MIN_SCORE = 40
+
+/**
+ * One user-defined literal compiled as a weak whole-string pattern. [ruleId] is an opaque ordinal
+ * ("custom-text-1".."custom-text-5") and never contains the user's text.
+ */
+data class CustomWeakPattern(val ruleId: String, val pattern: Pattern)
+
 /**
  * Effective, compiled rules for one package: the global rules merged with an optional app
  * override (app patterns/config are appended/override; global safety keywords are never removed).
@@ -35,7 +50,9 @@ data class EffectiveRules(
     val negativeText: List<String>,
     val excludeText: List<String>,
     val minScore: Int,
-    val allowWeakText: Boolean
+    val allowWeakText: Boolean,
+    /** Per-app user custom texts (weak rules, see [withCustomTexts]); empty when not configured. */
+    val customWeakText: List<CustomWeakPattern> = emptyList()
 ) {
     val isAppOverride: Boolean get() = packageName != null
 
@@ -44,6 +61,35 @@ data class EffectiveRules(
         scanThrottleMs = scanThrottleMs,
         maxScans = maxScans,
         cooldownMs = cooldownMs
+    )
+}
+
+/**
+ * Extends these rules with user-defined custom recognition texts for ONE app. Each literal is
+ * normalized with [TextNormalizer] and compiled via RE2/J `Pattern.quote`, so it matches the whole
+ * normalized text or contentDescription literally (no regex, no wildcard, no script). Custom
+ * patterns are weak rules: the engine marks them `isWeak = true`, so the existing ActionGate
+ * requires one preview match before any automatic click. Only when at least one custom text is
+ * present the score threshold is lowered (never raised) to [CUSTOM_TEXT_MIN_SCORE] so a weak
+ * custom label on a clickable node or its small clickable parent can be recognized; every hard
+ * gate (safe region, size limits, dangerous/negative words, sensitive pages) is unchanged.
+ */
+fun EffectiveRules.withCustomTexts(customTexts: List<String>): EffectiveRules {
+    val normalized = customTexts
+        .map { TextNormalizer.normalize(it) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(MAX_CUSTOM_WEAK_TEXTS)
+    if (normalized.isEmpty()) return this
+    val patterns = normalized.mapIndexed { index, literal ->
+        CustomWeakPattern(
+            ruleId = "custom-text-${index + 1}",
+            pattern = Pattern.compile(Pattern.quote(literal))
+        )
+    }
+    return copy(
+        customWeakText = patterns,
+        minScore = minOf(minScore, CUSTOM_TEXT_MIN_SCORE)
     )
 }
 

@@ -13,8 +13,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -24,6 +27,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
@@ -57,10 +61,14 @@ object ReasonCodes {
     const val UNCONFIRMED_CLICK_AREA = "UNCONFIRMED_CLICK_AREA"
     const val CLICK_ACTION_RETURNED_FALSE = "CLICK_ACTION_RETURNED_FALSE"
     const val GESTURE_REJECTED = "GESTURE_REJECTED"
+    const val GESTURE_CANCELLED = "GESTURE_CANCELLED"
     const val GESTURE_NOT_CONFIRMED = "GESTURE_NOT_CONFIRMED"
     const val GESTURE_IN_FLIGHT = "GESTURE_IN_FLIGHT"
     const val NODE_UNAVAILABLE = "NODE_UNAVAILABLE"
     const val CLICK_FAILED = "CLICK_FAILED"
+
+    /** The click executor callback never arrived within the bounded watchdog window. */
+    const val CLICK_RESULT_UNKNOWN = "CLICK_RESULT_UNKNOWN"
 }
 
 /**
@@ -82,9 +90,13 @@ data class RecordsState(
     val records: List<SkipRecord> = emptyList(),
     val totalTriggers: Long = 0L,
     val todayTriggers: Int = 0,
+    val totalVerified: Long = 0L,
+    val todayVerified: Int = 0,
     val todayDate: String = ""
 ) {
     fun todayTriggersFor(today: String): Int = if (todayDate == today) todayTriggers else 0
+
+    fun todayVerifiedFor(today: String): Int = if (todayDate == today) todayVerified else 0
 }
 
 @Serializable
@@ -104,6 +116,10 @@ class RecordsRepository(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val _state = MutableStateFlow(RecordsState())
     val state: StateFlow<RecordsState> = _state.asStateFlow()
+
+    private val _writeFailure = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val writeFailure: SharedFlow<Unit> = _writeFailure.asSharedFlow()
+    private val failureNotified = AtomicBoolean(false)
 
     private val writeExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "SplashSkipRecords").apply { isDaemon = true }
@@ -135,13 +151,23 @@ class RecordsRepository(
         writeScope.launch { updateResultInternal(recordId, newResult) }
     }
 
+    /** Suspend variant used by tests and callers that need ordering guarantees. */
+    suspend fun addRecord(record: SkipRecord) = withContext(writeDispatcher) { addInternal(record) }
+
+    /** Suspend variant used by tests. */
+    suspend fun updateResult(recordId: Long, newResult: RecordResult) =
+        withContext(writeDispatcher) { updateResultInternal(recordId, newResult) }
+
     suspend fun clearAll() = withContext(writeDispatcher) {
         safeEdit { prefs ->
             prefs[KEY_RECORDS] = json.encodeToString(RecordsWrapper(emptyList()))
             prefs[KEY_TOTAL_TRIGGERS] = 0L
             prefs[KEY_TODAY_TRIGGERS] = 0
+            prefs[KEY_TOTAL_VERIFIED] = 0L
+            prefs[KEY_TODAY_VERIFIED] = 0
             prefs[KEY_TODAY_DATE] = todayProvider()
         }
+        Unit
     }
 
     private suspend fun addInternal(record: SkipRecord) {
@@ -149,13 +175,16 @@ class RecordsRepository(
             val existing = parseRecords(prefs)
             val updated = (listOf(record) + existing).take(MAX_RECORDS)
             prefs[KEY_RECORDS] = json.encodeToString(RecordsWrapper(updated))
+            val today = todayProvider()
             if (record.result.countsAsTrigger()) {
+                ensureToday(prefs, today)
                 prefs[KEY_TOTAL_TRIGGERS] = (prefs[KEY_TOTAL_TRIGGERS] ?: 0L) + 1L
-                val today = todayProvider()
-                val storedDate = prefs[KEY_TODAY_DATE].orEmpty()
-                val count = if (storedDate == today) (prefs[KEY_TODAY_TRIGGERS] ?: 0) else 0
-                prefs[KEY_TODAY_DATE] = today
-                prefs[KEY_TODAY_TRIGGERS] = count + 1
+                prefs[KEY_TODAY_TRIGGERS] = (prefs[KEY_TODAY_TRIGGERS] ?: 0) + 1
+            }
+            if (record.result == RecordResult.CLICK_VERIFIED_GONE) {
+                ensureToday(prefs, today)
+                prefs[KEY_TOTAL_VERIFIED] = (prefs[KEY_TOTAL_VERIFIED] ?: 0L) + 1L
+                prefs[KEY_TODAY_VERIFIED] = (prefs[KEY_TODAY_VERIFIED] ?: 0) + 1
             }
         }
     }
@@ -165,20 +194,45 @@ class RecordsRepository(
             val list = parseRecords(prefs)
             val idx = list.indexOfFirst { it.id == recordId }
             if (idx >= 0) {
-                val updated = list.toMutableList()
-                updated[idx] = updated[idx].copy(result = newResult)
-                prefs[KEY_RECORDS] = json.encodeToString(RecordsWrapper(updated))
+                val old = list[idx]
+                if (old.result != newResult) {
+                    val updated = list.toMutableList()
+                    updated[idx] = old.copy(result = newResult)
+                    prefs[KEY_RECORDS] = json.encodeToString(RecordsWrapper(updated))
+                    if (newResult == RecordResult.CLICK_VERIFIED_GONE) {
+                        // Only increment when upgrading from another state; repeating the same
+                        // verification update must not double count.
+                        val today = todayProvider()
+                        ensureToday(prefs, today)
+                        prefs[KEY_TOTAL_VERIFIED] = (prefs[KEY_TOTAL_VERIFIED] ?: 0L) + 1L
+                        prefs[KEY_TODAY_VERIFIED] = (prefs[KEY_TODAY_VERIFIED] ?: 0) + 1
+                    }
+                }
             }
         }
     }
 
-    private suspend fun safeEdit(block: (MutablePreferences) -> Unit) {
-        try {
+    private fun ensureToday(prefs: MutablePreferences, today: String) {
+        if (prefs[KEY_TODAY_DATE].orEmpty() != today) {
+            prefs[KEY_TODAY_DATE] = today
+            prefs[KEY_TODAY_TRIGGERS] = 0
+            prefs[KEY_TODAY_VERIFIED] = 0
+        }
+    }
+
+    private suspend fun safeEdit(block: (MutablePreferences) -> Unit): Boolean {
+        return try {
             dataStore.edit { prefs -> block(prefs) }
+            failureNotified.set(false)
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Local persistence failure: drop this write instead of crashing the caller.
+            // Local persistence failure: notify once (not for every failed write) instead of crashing.
+            if (failureNotified.compareAndSet(false, true)) {
+                _writeFailure.tryEmit(Unit)
+            }
+            false
         }
     }
 
@@ -186,6 +240,8 @@ class RecordsRepository(
         records = parseRecords(prefs),
         totalTriggers = prefs[KEY_TOTAL_TRIGGERS] ?: 0L,
         todayTriggers = prefs[KEY_TODAY_TRIGGERS] ?: 0,
+        totalVerified = prefs[KEY_TOTAL_VERIFIED] ?: 0L,
+        todayVerified = prefs[KEY_TODAY_VERIFIED] ?: 0,
         todayDate = prefs[KEY_TODAY_DATE].orEmpty()
     )
 
@@ -194,15 +250,24 @@ class RecordsRepository(
         if (raw.isBlank()) return emptyList()
         return runCatching { json.decodeFromString<RecordsWrapper>(raw).records }
             .getOrDefault(emptyList())
+            // Old builds wrote uptimeMillis as the timestamp, which the UI rendered as 1970.
+            // Those records cannot be repaired, so discard anything before 2020-01-01 UTC.
+            .filter { it.timestampMs >= MIN_VALID_TIMESTAMP_MS }
             .sortedByDescending { it.timestampMs }
             .take(MAX_RECORDS)
     }
 
     companion object {
         const val MAX_RECORDS = 200
+
+        /** 2020-01-01T00:00:00Z — records older than this are treated as corrupt legacy data. */
+        const val MIN_VALID_TIMESTAMP_MS = 1577836800000L
+
         private val KEY_RECORDS = stringPreferencesKey("records_json")
         private val KEY_TOTAL_TRIGGERS = longPreferencesKey("total_triggers")
         private val KEY_TODAY_TRIGGERS = intPreferencesKey("today_triggers")
+        private val KEY_TOTAL_VERIFIED = longPreferencesKey("total_verified")
+        private val KEY_TODAY_VERIFIED = intPreferencesKey("today_verified")
         private val KEY_TODAY_DATE = stringPreferencesKey("today_date")
     }
 }

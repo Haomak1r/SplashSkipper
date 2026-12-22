@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#0B57D0</color>
+    <!-- Brand colors for the adaptive launcher icon (same palette as the in-app welcome header). -->
+    <color name="ic_launcher_gradient_start">#3157D5</color>
+    <color name="ic_launcher_gradient_end">#0E878B</color>
+    <color name="ic_launcher_foreground">#FFFFFFFF</color>
+    <color name="ic_launcher_ring">#CCFFFFFF</color>
     <color name="window_background">#FFFBFE</color>
 </resources>

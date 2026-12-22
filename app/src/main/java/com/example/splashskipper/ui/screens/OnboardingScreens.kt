@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,9 +47,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.splashskipper.data.DISCLOSURE_VERSION
 import com.example.splashskipper.service.ServiceStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.example.splashskipper.service.computeServiceStatus
 import com.example.splashskipper.ui.DISCLOSURE_SECTIONS
 import com.example.splashskipper.ui.UiState
@@ -184,41 +192,66 @@ private fun FeatureCard(
     }
 }
 
+enum class DisclosureMode {
+    /** First-time or re-consent: requires ticking the box and persisting consent. */
+    CONSENT,
+    /** Read-only review from Home/Settings: close only pops back and never writes onboardingDismissed. */
+    REVIEW
+}
+
 @Composable
 fun DisclosureScreen(
-    onAgreeAndOpen: () -> Unit,
+    mode: DisclosureMode,
+    onAgreeAndOpen: suspend () -> Boolean,
     onNotNow: () -> Unit,
+    onClose: () -> Unit,
     onBack: (() -> Unit)? = null
 ) {
     var checked by rememberSaveable { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+
     ScreenBackground {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)
             ) {
                 if (onBack != null) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 } else {
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(12.dp))
                 }
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "无障碍用途说明",
                         style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = scheme.onBackground
                     )
                     Text(
-                        text = "请完整阅读后由你主动决定",
+                        text = if (mode == DisclosureMode.CONSENT) {
+                            "请完整阅读后由你主动决定"
+                        } else {
+                            "当前版本：$DISCLOSURE_VERSION"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = scheme.onSurfaceVariant
                     )
                 }
+                if (mode == DisclosureMode.REVIEW) {
+                    TextButton(onClick = onClose) { Text("关闭") }
+                } else {
+                    Spacer(Modifier.width(8.dp))
+                }
             }
+            // The whole page (intro + sections + consent/close footer) scrolls together so the
+            // checkbox and buttons are never clipped on short/landscape screens or at 200% font (F9).
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -226,11 +259,19 @@ fun DisclosureScreen(
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(Modifier.height(6.dp))
-                InfoBanner(
-                    icon = Icons.Default.Lock,
-                    title = "同意前不会开启任何识别",
-                    text = "只有你勾选并点击“同意并去开启”，才会记录同意并跳转系统无障碍设置；本应用不会自动开启无障碍服务。"
-                )
+                if (mode == DisclosureMode.CONSENT) {
+                    InfoBanner(
+                        icon = Icons.Default.Lock,
+                        title = "同意前不会开启任何识别",
+                        text = "只有你勾选并点击“同意并去开启”，才会记录同意并跳转系统无障碍设置；本应用不会自动开启无障碍服务。"
+                    )
+                } else {
+                    InfoBanner(
+                        icon = Icons.Default.Info,
+                        title = "以下为无障碍用途说明全文",
+                        text = "当前版本：$DISCLOSURE_VERSION。查看全文不会改变你的同意状态或应用选择。"
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 DISCLOSURE_SECTIONS.forEachIndexed { index, section ->
                     SectionCard(modifier = Modifier.padding(bottom = 10.dp)) {
@@ -240,51 +281,103 @@ fun DisclosureScreen(
                             Text(
                                 text = section.heading,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = scheme.onSurface
                             )
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = section.body,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = scheme.onSurfaceVariant
                         )
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Spacer(Modifier.height(2.dp))
+                Surface(
+                    color = scheme.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = checked, onCheckedChange = { checked = it })
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "我已阅读并理解上述说明，同意在本机开启无障碍服务完成上述操作",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    PrimaryButton(
-                        text = "同意并去开启",
-                        onClick = onAgreeAndOpen,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = checked,
-                        icon = Icons.AutoMirrored.Filled.ArrowForward
-                    )
-                    TextButton(onClick = onNotNow, modifier = Modifier.fillMaxWidth()) {
-                        Text("暂不开启", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (mode == DisclosureMode.CONSENT) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics(mergeDescendants = true) {}
+                                    .toggleable(
+                                        value = checked,
+                                        enabled = !pending,
+                                        role = Role.Checkbox,
+                                        onValueChange = { checked = it }
+                                    )
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = null, enabled = !pending)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "我已阅读并理解上述说明，同意无障碍用途说明，同意在本机开启无障碍服务完成上述操作",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            val error = errorText
+                            if (error != null) {
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.error
+                                )
+                            }
+                            PrimaryButton(
+                                text = "同意并去开启",
+                                onClick = {
+                                    if (pending) return@PrimaryButton
+                                    pending = true
+                                    errorText = null
+                                    scope.launch {
+                                        val ok = try {
+                                            onAgreeAndOpen()
+                                        } catch (e: CancellationException) {
+                                            pending = false
+                                            throw e
+                                        } catch (e: Exception) {
+                                            false
+                                        }
+                                        pending = false
+                                        if (!ok) errorText = "保存失败，请重试"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = checked,
+                                loading = pending,
+                                icon = Icons.AutoMirrored.Filled.ArrowForward
+                            )
+                            TextButton(
+                                onClick = onNotNow,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !pending
+                            ) {
+                                Text("暂不开启", color = scheme.onSurfaceVariant)
+                            }
+                        } else {
+                            // Review mode: already-consented users just close; no unchecked consent control.
+                            PrimaryButton(
+                                text = "我已了解",
+                                onClick = onClose,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.height(18.dp))
             }
         }
     }
@@ -294,23 +387,26 @@ fun DisclosureScreen(
 fun ServiceSetupScreen(
     uiState: UiState,
     onOpenAccessibilitySettings: () -> Unit,
-    onOpenAppDetails: () -> Unit,
+    onOpenAppInfo: () -> Unit,
     onOpenDisclosure: () -> Unit,
     onContinue: (goToApps: Boolean) -> Unit
 ) {
     val status = computeServiceStatus(
         uiState.settings,
         uiState.accessibilityEnabled,
-        uiState.serviceConnected
+        uiState.serviceConnected,
+        uiState.serviceConfirming
     )
     val dark = isSystemInDarkTheme()
     val statusAccent = when (status) {
         ServiceStatus.RUNNING -> if (dark) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
+        ServiceStatus.CONFIRMING -> if (dark) Color(0xFFB8C4D9) else Color(0xFF4A5568)
         ServiceStatus.AUTHORIZED_NOT_RUNNING -> if (dark) Color(0xFFFFC46B) else Color(0xFFA85B00)
         ServiceStatus.NOT_AUTHORIZED -> MaterialTheme.colorScheme.primary
     }
     val statusIcon = when (status) {
         ServiceStatus.RUNNING -> Icons.Default.CheckCircle
+        ServiceStatus.CONFIRMING -> Icons.Default.Info
         ServiceStatus.AUTHORIZED_NOT_RUNNING -> Icons.Default.Warning
         ServiceStatus.NOT_AUTHORIZED -> Icons.Default.Lock
     }
@@ -352,7 +448,11 @@ fun ServiceSetupScreen(
                     )
                 } else {
                     PrimaryButton(
-                        text = if (status == ServiceStatus.RUNNING) "已开启，查看无障碍设置" else "去开启无障碍服务",
+                        text = when (status) {
+                            ServiceStatus.RUNNING -> "已开启，查看无障碍设置"
+                            ServiceStatus.CONFIRMING -> "查看无障碍设置"
+                            else -> "去开启无障碍服务"
+                        },
                         onClick = onOpenAccessibilitySettings,
                         modifier = Modifier.fillMaxWidth(),
                         icon = Icons.AutoMirrored.Filled.ArrowForward
@@ -374,8 +474,8 @@ fun ServiceSetupScreen(
                     }
                 }
             }
-            RestrictedSettingsGuideCard(onOpenAppDetails = onOpenAppDetails)
-            if (status != ServiceStatus.RUNNING) {
+            RestrictedSettingsGuideCard(onOpenAppInfo = onOpenAppInfo)
+            if (status != ServiceStatus.RUNNING && status != ServiceStatus.CONFIRMING) {
                 InfoBanner(
                     icon = Icons.Default.Info,
                     title = "当前服务尚未运行",
