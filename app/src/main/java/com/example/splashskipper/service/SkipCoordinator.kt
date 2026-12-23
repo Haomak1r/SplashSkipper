@@ -594,7 +594,10 @@ class SkipCoordinator internal constructor(
     private fun performScan(session: ActiveSession) {
         val now = timeSource.nowMs()
         val gesture = pendingGesture?.takeIf { it.sessionId == session.id }
-        val scan = gateway.scanRoot()
+        val rules = rulesFor(session.packageName)
+        // v0.4.2: prune extraction to this session's safe regions (+8% margin) plus sensitive
+        // controls anywhere, so large app trees no longer hit the old hard node/time budget.
+        val scan = gateway.scanRoot(rules.safeRegions)
         val rooted = scan as? GatewayScan.Rooted
         // Optional experimental accidental-jump guard: during the launch window, if the root
         // switched to a common ad landing page (browser / app store / shopping / short video),
@@ -622,7 +625,7 @@ class SkipCoordinator internal constructor(
             }
             val retryDelay = RootRetryPolicy.nextRetryDelayMs(session.startedAtMs, now)
             if (retryDelay != null) {
-                // Root may not be ready yet during a cold start: retry every 150ms within 600ms.
+                // Root may not be ready yet during a cold start: retry every 150ms within 1200ms.
                 scheduleScan(retryDelay)
                 return
             }
@@ -648,10 +651,11 @@ class SkipCoordinator internal constructor(
                 scheduleScan(delay)
                 return
             }
-            // Retry budget exhausted: mark package unsupported (process-lifetime dedupe) and write
-            // at most one SAFE_ABORT record for it.
-            val firstTime = ServiceRuntime.markUnsupportedOnce(session.packageName)
-            if (firstTime && outcomeWritten.add(session.id)) {
+            // Retry budget exhausted. v0.4.2: one transient failure is tolerated silently; only
+            // 2 consecutive failed sessions mark the package "possibly unsupported" (process-lifetime
+            // dedupe) and write at most one SAFE_ABORT record for it.
+            val newlyMarkedUnsupported = ServiceRuntime.recordExtractionFailure(session.packageName)
+            if (newlyMarkedUnsupported && outcomeWritten.add(session.id)) {
                 pruneOutcomeIds()
                 writeRecord(
                     packageName = session.packageName,
@@ -665,7 +669,12 @@ class SkipCoordinator internal constructor(
         }
         extractionRetry.reset()
         val success = extraction as ExtractionResult.Success
-        val rules = rulesFor(session.packageName)
+        ServiceRuntime.recordExtractionSuccess(session.packageName)
+        if (success.truncated) {
+            // Soft budget hit: the partial snapshot is still evaluated normally. Debug short code
+            // only; never a record and never an "unsupported" mark.
+            SafeLog.d("SkipCoordinator", NodeExtractor.CODE_TRUNCATED)
+        }
         val outcome: EvalOutcome = try {
             ruleEngine.evaluate(session.packageName, success.snapshot, rules)
         } catch (e: Exception) {
@@ -1078,7 +1087,8 @@ class SkipCoordinator internal constructor(
      */
     private fun handleVerification(data: VerificationData) {
         if (!enabled || destroyed) return
-        val scan = gateway.scanRoot()
+        val rules = rulesFor(data.packageName)
+        val scan = gateway.scanRoot(rules.safeRegions)
         var rootMatches = false
         var extractionSucceeded = false
         var outcome: EvalOutcome? = null
@@ -1094,7 +1104,6 @@ class SkipCoordinator internal constructor(
                     is ExtractionResult.Failure -> extractionSucceeded = false
                     is ExtractionResult.Success -> {
                         extractionSucceeded = true
-                        val rules = rulesFor(data.packageName)
                         outcome = try {
                             ruleEngine.evaluate(data.packageName, extraction.snapshot, rules)
                         } catch (e: Exception) {

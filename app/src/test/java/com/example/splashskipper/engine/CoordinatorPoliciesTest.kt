@@ -38,18 +38,22 @@ class CoordinatorPoliciesTest {
 
     @Test
     fun pendingArmExpiresSilentlyAfterWindow() {
+        // v0.4.2: cold-start PendingArm window is 1500ms (still polled every 100ms).
+        assertEquals(1_500L, CoordinatorTiming.ARM_RETRY_WINDOW_MS)
+        assertEquals(100L, CoordinatorTiming.ARM_RETRY_INTERVAL_MS)
         val state = PendingArmState()
-        state.begin(a, "SplashActivity", 1000L)
+        val arm = state.begin(a, "SplashActivity", 1000L)
+        assertEquals(2500L, arm.deadlineAtMs)
         var now = 1100L
         var waitingPolls = 0
-        while (now < 1600L) {
+        while (now < 2500L) {
             val poll = state.poll(b, now)
             assertTrue("expected Waiting at $now, got $poll", poll is PendingArmPoll.Waiting)
             waitingPolls++
             now += CoordinatorTiming.ARM_RETRY_INTERVAL_MS
         }
-        assertEquals(5, waitingPolls)
-        val expired = state.poll(b, 1600L)
+        assertEquals(14, waitingPolls)
+        val expired = state.poll(b, 2500L)
         assertTrue(expired is PendingArmPoll.ExpiredSilently)
         assertNull(state.current)
     }
@@ -69,7 +73,7 @@ class CoordinatorPoliciesTest {
             if (scans == 3) {
                 rootReadable = true
             } else {
-                // Root empty/mismatched: retry within 600ms of session start (counts toward scans).
+                // Root empty/mismatched: retry within 1200ms of session start (counts toward scans).
                 val delay = RootRetryPolicy.nextRetryDelayMs(t.activeSession()!!.startedAtMs, now)
                 assertNotNull(delay)
                 now += delay!!
@@ -83,14 +87,22 @@ class CoordinatorPoliciesTest {
     }
 
     @Test
-    fun rootRetryExhaustedWithin600msEndsSilently() {
-        // Delay is bounded by the remaining window so retries never spill far past 600ms.
+    fun rootRetryExhaustedWithin1200msEndsSilently() {
+        // v0.4.2: in-session root retry window is 1200ms (150ms interval). Delay is bounded by
+        // the remaining window so retries never spill past 1200ms.
+        assertEquals(1_200L, CoordinatorTiming.ROOT_RETRY_WINDOW_MS)
+        assertEquals(150L, CoordinatorTiming.ROOT_RESCAN_DELAY_MS)
         assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1000L))
         assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1150L))
         assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1300L))
         assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1450L))
-        assertNull(RootRetryPolicy.nextRetryDelayMs(1000L, 1600L))
-        assertEquals(50L, RootRetryPolicy.nextRetryDelayMs(1000L, 1550L))
+        assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1600L))
+        assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1750L))
+        assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 1900L))
+        assertEquals(150L, RootRetryPolicy.nextRetryDelayMs(1000L, 2050L))
+        assertNull(RootRetryPolicy.nextRetryDelayMs(1000L, 2200L))
+        assertEquals(100L, RootRetryPolicy.nextRetryDelayMs(1000L, 2100L))
+        assertEquals(50L, RootRetryPolicy.nextRetryDelayMs(1000L, 2150L))
 
         val t = tracker(setOf(a))
         val started = t.onWindowStateChanged(a, "Splash", a, 1000L) as TrackerEvent.Started
@@ -103,10 +115,11 @@ class CoordinatorPoliciesTest {
             val delay = RootRetryPolicy.nextRetryDelayMs(t.activeSession()!!.startedAtMs, now) ?: break
             now += delay
         }
-        // Scans at 1000, 1150, 1300, 1450, 1600 (all count toward the session scan budget).
-        assertEquals(5, scans)
-        assertEquals(5, t.activeSession()!!.scans)
-        val ended = t.endSession(started.sessionId, EndReason.TRANSIENT_FAILURE, 1600L)
+        // Scans at 1000, 1150, 1300, 1450, 1600, 1750, 1900, 2050, 2200.
+        assertEquals(9, scans)
+        assertEquals(2200L, now)
+        assertEquals(9, t.activeSession()!!.scans)
+        val ended = t.endSession(started.sessionId, EndReason.TRANSIENT_FAILURE, 2200L)
         assertEquals(EndReason.TRANSIENT_FAILURE, ended?.reason)
         assertNull(t.activeSession())
         // Exhausted root retries end silently: no NO_MATCH record.
@@ -124,11 +137,11 @@ class CoordinatorPoliciesTest {
         arm.begin(a, "SplashActivity", 1100L)
 
         var t = 1200L
-        while (t < 1700L) {
+        while (t < 2600L) {
             assertTrue(arm.poll("com.example.launcher", t) is PendingArmPoll.Waiting)
             t += CoordinatorTiming.ARM_RETRY_INTERVAL_MS
         }
-        assertTrue(arm.poll("com.example.launcher", 1700L) is PendingArmPoll.ExpiredSilently)
+        assertTrue(arm.poll("com.example.launcher", 2600L) is PendingArmPoll.ExpiredSilently)
         // Expiry never called tracker.onWindowStateChanged, so the leave signal is still intact.
         assertFalse(tracker.onContentChanged(a, null, 1750L))
 
@@ -153,7 +166,9 @@ class CoordinatorPoliciesTest {
         // silently and never touches the tracker, so A is still the foreground baseline.
         val arm = PendingArmState()
         arm.begin(a, "MainActivity", 5000L)
-        assertTrue(arm.poll(null, 5600L) is PendingArmPoll.ExpiredSilently)
+        // Still waiting at the old 600ms boundary; v0.4.2 window is 1500ms.
+        assertTrue(arm.poll(null, 5600L) is PendingArmPoll.Waiting)
+        assertTrue(arm.poll(null, 6500L) is PendingArmPoll.ExpiredSilently)
         assertEquals(TrackerEvent.None, tracker.onWindowStateChanged(a, "MainActivity", a, 5700L))
         assertEquals(TrackerEvent.None, tracker.tryArmFromContent(a, a, 5700L))
         assertNull(tracker.activeSession())
@@ -178,7 +193,8 @@ class CoordinatorPoliciesTest {
     }
 
     @Test
-    fun extractionFailureRecordsOncePerPackageAcrossSessions() {
+    fun extractionFailureMarksUnsupportedOnlyAfterTwoConsecutiveFailedSessions() {
+        val tracker = ExtractionFailureTracker()
         val dedup = UnsupportedPackageDeduper()
         val recorded = mutableListOf<String>()
 
@@ -191,20 +207,52 @@ class CoordinatorPoliciesTest {
                 delays += d
             }
             assertEquals(listOf(150L, 300L, 600L, 600L), delays)
-            // Exhausted: record only if this package has not been recorded yet in this process.
-            if (dedup.markRecorded(pkg)) recorded += pkg
+            // Exhausted: report only on the 2nd consecutive failed session, once per process.
+            if (tracker.onExtractionFailure(pkg) && dedup.markRecorded(pkg)) recorded += pkg
         }
 
+        // First failed session is tolerated (no record, not marked unsupported).
         runFailingSession(a)
+        assertEquals(emptyList<String>(), recorded)
+        assertFalse(dedup.isRecorded(a))
+        assertEquals(1, tracker.consecutiveFailures(a))
+
+        // Second consecutive failed session reaches the threshold and records exactly once.
         runFailingSession(a)
-        runFailingSession(a)
-        assertEquals("three failing sessions for one package must produce one record", listOf(a), recorded)
+        assertEquals(listOf(a), recorded)
         assertTrue(dedup.isRecorded(a))
+        assertEquals(2, tracker.consecutiveFailures(a))
+
+        // Further failed sessions for the same package never record again (process-lifetime dedupe).
+        runFailingSession(a)
+        runFailingSession(a)
+        assertEquals("repeated failures after the 2nd must not add records", listOf(a), recorded)
         assertFalse(dedup.markRecorded(a))
 
+        // Another package needs its own 2 consecutive failed sessions.
+        runFailingSession(b)
+        assertEquals(listOf(a), recorded)
         runFailingSession(b)
         assertEquals(listOf(a, b), recorded)
         assertEquals(setOf(a, b), dedup.packages())
+        assertEquals(setOf(a, b), tracker.reportedPackages())
+    }
+
+    @Test
+    fun extractionFailureStreakResetsAfterSuccessfulExtraction() {
+        val tracker = ExtractionFailureTracker()
+        val c = "com.example.c"
+        assertFalse(tracker.onExtractionFailure(c))
+        assertEquals(1, tracker.consecutiveFailures(c))
+        // A successful extraction between failures resets the streak: transient failure is forgotten.
+        tracker.onExtractionSuccess(c)
+        assertEquals(0, tracker.consecutiveFailures(c))
+        assertFalse("first failure after a success must not mark unsupported", tracker.onExtractionFailure(c))
+        // The second consecutive failure after the reset marks it once.
+        assertTrue(tracker.onExtractionFailure(c))
+        assertEquals(2, tracker.consecutiveFailures(c))
+        assertTrue(c in tracker.reportedPackages())
+        assertFalse(tracker.onExtractionFailure(c))
     }
 
     // ---------------------------------------------------------------- E4: record noise

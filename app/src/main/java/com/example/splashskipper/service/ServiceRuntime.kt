@@ -1,5 +1,6 @@
 package com.example.splashskipper.service
 
+import com.example.splashskipper.engine.ExtractionFailureTracker
 import com.example.splashskipper.engine.UnsupportedPackageDeduper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +24,7 @@ object ServiceRuntime {
     val filterApplyFailed: StateFlow<Boolean> = _filterApplyFailed.asStateFlow()
 
     private val unsupportedDeduper = UnsupportedPackageDeduper()
+    private val extractionFailures = ExtractionFailureTracker()
 
     @Volatile
     private var serviceRef: WeakReference<SkipAccessibilityService>? = null
@@ -53,6 +55,27 @@ object ServiceRuntime {
 
     @Synchronized
     fun isUnsupported(packageName: String): Boolean = unsupportedDeduper.isRecorded(packageName)
+
+    /**
+     * Records one session that ended because node extraction still failed after all bounded
+     * retries. Returns true only when this is the 2nd consecutive failed session for the package
+     * and it has not been reported yet: only then does the caller write one SAFE_ABORT record and
+     * mark the package "possibly unsupported" in the UI. A single transient failure is ignored.
+     */
+    @Synchronized
+    fun recordExtractionFailure(packageName: String): Boolean {
+        val reachedThreshold = extractionFailures.onExtractionFailure(packageName)
+        if (!reachedThreshold) return false
+        val newlyMarked = unsupportedDeduper.markRecorded(packageName)
+        if (newlyMarked) _unsupportedPackages.value = unsupportedDeduper.packages()
+        return newlyMarked
+    }
+
+    /** A successful extraction resets that package's consecutive-failure streak. */
+    @Synchronized
+    fun recordExtractionSuccess(packageName: String) {
+        extractionFailures.onExtractionSuccess(packageName)
+    }
 
     fun setFilterApplyFailed(failed: Boolean) {
         _filterApplyFailed.value = failed

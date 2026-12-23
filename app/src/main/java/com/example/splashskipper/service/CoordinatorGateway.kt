@@ -2,6 +2,7 @@ package com.example.splashskipper.service
 
 import android.accessibilityservice.AccessibilityService
 import com.example.splashskipper.data.AppListRepository
+import com.example.splashskipper.engine.SafeRegion
 import com.example.splashskipper.engine.ScreenInfo
 
 /**
@@ -29,8 +30,11 @@ internal interface CoordinatorGateway {
     /** Package of the current active window root, or null when unavailable. */
     val rootPackageName: String?
 
-    /** Reads `rootInActiveWindow` once and extracts its bounded UI snapshot. */
-    fun scanRoot(): GatewayScan
+    /**
+     * Reads `rootInActiveWindow` once and extracts a UI snapshot pruned to the given [safeRegions]
+     * (from the current session's EffectiveRules) plus sensitive controls anywhere on screen.
+     */
+    fun scanRoot(safeRegions: List<SafeRegion>): GatewayScan
 
     /** Applies the dynamic event package filter; returns true only when the system accepted it. */
     fun updateEventPackages(packages: Array<String>): Boolean
@@ -59,10 +63,10 @@ internal class AndroidCoordinatorGateway(
     override val rootPackageName: String?
         get() = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
 
-    override fun scanRoot(): GatewayScan {
+    override fun scanRoot(safeRegions: List<SafeRegion>): GatewayScan {
         val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return GatewayScan.NoRoot
         val screen = ScreenMetrics.current(service)
-        val extraction = extractor.extract(root, screen)
+        val extraction = extractor.extract(root, screen, safeRegions)
         return GatewayScan.Rooted(
             rootPackageName = root.packageName?.toString(),
             screen = screen,

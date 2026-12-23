@@ -10,6 +10,7 @@ import com.example.splashskipper.engine.CoordinatorTiming
 import com.example.splashskipper.engine.IntRect
 import com.example.splashskipper.engine.NearMissGate
 import com.example.splashskipper.engine.NodeClass
+import com.example.splashskipper.engine.SafeRegion
 import com.example.splashskipper.engine.ScreenInfo
 import com.example.splashskipper.engine.TimeSource
 import com.example.splashskipper.engine.UiNode
@@ -210,12 +211,41 @@ class SkipCoordinatorTest {
 
     private fun rootedScan(
         pkg: String = target,
-        snapshot: UiSnapshot = skipSnapshot(pkg)
+        snapshot: UiSnapshot = skipSnapshot(pkg),
+        truncated: Boolean = false
     ): GatewayScan = GatewayScan.Rooted(
         rootPackageName = pkg,
         screen = snapshot.screen,
-        extraction = ExtractionResult.Success(snapshot, ArrayList())
+        extraction = ExtractionResult.Success(snapshot, ArrayList(), truncated = truncated)
     )
+
+    /**
+     * Pumps the coordinator TimeSource and Robolectric's paused clock together until the gateway
+     * has been asked to scan [expected] times. Used to drive the bounded 150/300/600/600ms
+     * extraction-failure retries and the 150ms root retries without relying on real sleeps.
+     */
+    private fun pumpScans(
+        gateway: FakeGateway,
+        expected: Int,
+        stepMs: Long = 50L,
+        timeoutMs: Long = 10_000L
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (gateway.scanRootCalls.get() < expected && System.currentTimeMillis() < deadline) {
+            nowRef.addAndGet(stepMs)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(stepMs))
+            Thread.sleep(5L)
+        }
+        waitUntil(timeoutMs = timeoutMs, description = "scan calls >= $expected") {
+            gateway.scanRootCalls.get() >= expected
+        }
+    }
+
+    /** Advances both clocks together (no pending delayed messages should be due meanwhile). */
+    private fun advanceBothClocks(ms: Long) {
+        nowRef.addAndGet(ms)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+    }
 
     private fun idleMainLooper() {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -326,8 +356,9 @@ class SkipCoordinatorTest {
         Thread.sleep(120L) // let the engine process the window event and arm PendingArm
 
         // Advance both the coordinator time source and Robolectric's paused clock in 100ms steps
-        // so every PendingArm re-check tick runs until the 600ms window expires silently.
-        repeat(9) {
+        // so every PendingArm re-check tick runs until the 1500ms window (v0.4.2) expires silently.
+        val armSteps = (CoordinatorTiming.ARM_RETRY_WINDOW_MS / CoordinatorTiming.ARM_RETRY_INTERVAL_MS).toInt() + 1
+        repeat(armSteps) {
             nowRef.addAndGet(CoordinatorTiming.ARM_RETRY_INTERVAL_MS)
             ShadowSystemClock.advanceBy(Duration.ofMillis(CoordinatorTiming.ARM_RETRY_INTERVAL_MS))
             Thread.sleep(40L)
@@ -802,6 +833,94 @@ class SkipCoordinatorTest {
         assertEquals(null, nearMissDiagnosticReasonCode(NearMissGate.WRONG_PACKAGE))
     }
 
+    // ---------------------------------------------------------------- Round 10: region-pruned extraction
+
+    @Test
+    fun scanRootReceivesSessionSafeRegionsAndTruncatedSuccessIsEvaluatedNormally() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher; rootPkg = null }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, truncated = true)
+        sendWindow(target, "SplashActivity")
+        awaitClickRequests(runner, 1, target, "truncated snapshot click request")
+        val repo = container!!.recordsRepository
+        waitUntil(description = "CLICK_DISPATCHED from truncated snapshot") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED && it.packageName == target }
+        }
+        awaitEngineIdle(gateway, c)
+
+        // The current session's EffectiveRules safeRegions are passed to every scan.
+        val expectedRegions = listOf(
+            SafeRegion(left = 0.5, top = 0.0, right = 1.0, bottom = 0.3),
+            SafeRegion(left = 0.5, top = 0.6, right = 1.0, bottom = 0.97)
+        )
+        assertTrue("scanRoot must be called with safe regions", gateway.safeRegionCalls.isNotEmpty())
+        assertEquals(expectedRegions, gateway.safeRegionCalls.first())
+
+        // A truncated Success is a normal evaluation: it clicks, never writes SAFE_ABORT and never
+        // marks the package "possibly unsupported".
+        assertTrue(repo.state.value.records.none { it.result == RecordResult.SAFE_ABORT })
+        assertEquals(1, repo.state.value.records.size)
+        assertEquals(RecordResult.CLICK_DISPATCHED, repo.state.value.records.single().result)
+        assertFalse(ServiceRuntime.isUnsupported(target))
+    }
+
+    @Test
+    fun twoConsecutiveExtractionFailureSessionsMarkUnsupportedAndWriteOneSafeAbort() {
+        val failPkg = "com.example.extractfail"
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(failPkg))
+        waitUntil(description = "extraction failure settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(failPkg)
+        }
+        gateway.rootPkg = failPkg
+        gateway.scan = GatewayScan.Rooted(
+            rootPackageName = failPkg,
+            screen = ScreenInfo(widthPx = 1080, heightPx = 2400, density = 3.0f),
+            extraction = ExtractionResult.Failure(NodeExtractor.REASON_EXCEPTION)
+        )
+        val repo = container!!.recordsRepository
+
+        // Session 1: initial scan + 4 retries (150/300/600/600ms) then SAFETY_ABORT silently.
+        sendWindow(failPkg, "SplashActivity")
+        pumpScans(gateway, expected = 5)
+        awaitEngineIdle(gateway, c)
+        assertEquals(5, gateway.scanRootCalls.get())
+        assertTrue("a single failed session must not write a record", repo.state.value.records.isEmpty())
+        assertFalse("a single failed session must not mark the app unsupported", ServiceRuntime.isUnsupported(failPkg))
+
+        // Session 2 (after the 800ms re-entry debounce): 2nd consecutive failure marks unsupported
+        // and writes exactly one SAFE_ABORT record with the extraction failure reason code.
+        advanceBothClocks(900L)
+        sendWindow(launcher, "LauncherActivity")
+        sendWindow(failPkg, "SplashActivity")
+        pumpScans(gateway, expected = 10)
+        awaitEngineIdle(gateway, c)
+        waitUntil(description = "SAFE_ABORT record after 2 consecutive failed sessions") {
+            repo.state.value.records.any { it.result == RecordResult.SAFE_ABORT && it.packageName == failPkg }
+        }
+        assertTrue(ServiceRuntime.isUnsupported(failPkg))
+        assertTrue(failPkg in ServiceRuntime.unsupportedPackages.value)
+        val records = repo.state.value.records
+        assertEquals(1, records.size)
+        val record = records.single()
+        assertEquals(failPkg, record.packageName)
+        assertEquals(RecordResult.SAFE_ABORT, record.result)
+        assertEquals(NodeExtractor.REASON_EXCEPTION, record.reasonCode)
+        assertTrue(runner.requests.isEmpty())
+    }
+
     // ---------------------------------------------------------------- C per-app weak text switch
 
     @Test
@@ -1002,6 +1121,7 @@ class SkipCoordinatorTest {
 
         val labels = java.util.concurrent.ConcurrentHashMap<String, String>()
         val applied = CopyOnWriteArrayList<List<String>>()
+        val safeRegionCalls = CopyOnWriteArrayList<List<SafeRegion>>()
         val rootReads = AtomicInteger(0)
         val rootPackageReads = AtomicInteger(0)
         val scanRootCalls = AtomicInteger(0)
@@ -1017,8 +1137,9 @@ class SkipCoordinatorTest {
                 return rootPkg
             }
 
-        override fun scanRoot(): GatewayScan {
+        override fun scanRoot(safeRegions: List<SafeRegion>): GatewayScan {
             scanRootCalls.incrementAndGet()
+            safeRegionCalls.add(safeRegions)
             return scan
         }
 
@@ -1042,6 +1163,7 @@ class SkipCoordinatorTest {
             scanRootCalls.set(0)
             backCalls.set(0)
             applied.clear()
+            safeRegionCalls.clear()
         }
     }
 

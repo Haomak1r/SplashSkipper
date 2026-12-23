@@ -59,7 +59,8 @@ class RecordLabelsTest {
             "TIME_BUDGET_EXCEEDED" to "读取界面超时",
             "NODE_LIMIT_EXCEEDED" to "界面元素过多，无法读取",
             "DEPTH_LIMIT_EXCEEDED" to "界面层级过深，无法读取",
-            "EXTRACTION_EXCEPTION" to "读取界面失败"
+            "EXTRACTION_EXCEPTION" to "读取界面失败",
+            "EXTRACTION_TRUNCATED" to "界面结构过大，已只读取按钮可能出现的位置"
         )
         for ((code, expected) in allCodes) {
             assertEquals("mapping for $code", expected, reasonCodeLabel(code))

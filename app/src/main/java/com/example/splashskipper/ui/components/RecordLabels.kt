@@ -57,10 +57,14 @@ fun reasonCodeLabel(code: String?, region: String? = null): String? = when (code
     ReasonCodes.NODE_UNAVAILABLE -> "按钮控件已失效"
     ReasonCodes.CLICK_FAILED -> "点击未成功"
     ReasonCodes.CLICK_RESULT_UNKNOWN -> "未收到点击结果，已超时放弃"
+    // Legacy extraction failure codes (pre-v0.4.2 records only; budgets are soft limits now).
     "TIME_BUDGET_EXCEEDED" -> "读取界面超时"
     "NODE_LIMIT_EXCEEDED" -> "界面元素过多，无法读取"
     "DEPTH_LIMIT_EXCEEDED" -> "界面层级过深，无法读取"
     "EXTRACTION_EXCEPTION" -> "读取界面失败"
+    // v0.4.2: debug / long-press raw-details label for a soft-budget truncated read. Never
+    // persisted as a record reason code on its own (truncated snapshots are evaluated normally).
+    "EXTRACTION_TRUNCATED" -> "界面结构过大，已只读取按钮可能出现的位置"
     else -> code
 }
 

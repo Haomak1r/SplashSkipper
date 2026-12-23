@@ -33,4 +33,28 @@ class ServiceRuntimeTest {
         assertTrue(ServiceRuntime.isUnsupported(pkg1))
         assertFalse(ServiceRuntime.isUnsupported("com.example.supported"))
     }
+
+    @Test
+    fun extractionFailureRequiresTwoConsecutiveSessionsAndSuccessResetsStreak() {
+        val pkg = "com.example.extract.fail"
+        // First failed session is tolerated silently: no unsupported mark, no report.
+        assertFalse(ServiceRuntime.recordExtractionFailure(pkg))
+        assertFalse(ServiceRuntime.isUnsupported(pkg))
+        assertFalse(pkg in ServiceRuntime.unsupportedPackages.value)
+        // Second consecutive failed session marks the package once.
+        assertTrue(ServiceRuntime.recordExtractionFailure(pkg))
+        assertTrue(ServiceRuntime.isUnsupported(pkg))
+        assertTrue(pkg in ServiceRuntime.unsupportedPackages.value)
+        // Further failed sessions never report again (process-lifetime dedupe).
+        assertFalse(ServiceRuntime.recordExtractionFailure(pkg))
+
+        val resetPkg = "com.example.extract.reset"
+        assertFalse(ServiceRuntime.recordExtractionFailure(resetPkg))
+        ServiceRuntime.recordExtractionSuccess(resetPkg)
+        // Streak was reset by the successful extraction: one failure is not enough again.
+        assertFalse(ServiceRuntime.recordExtractionFailure(resetPkg))
+        assertFalse(ServiceRuntime.isUnsupported(resetPkg))
+        assertTrue(ServiceRuntime.recordExtractionFailure(resetPkg))
+        assertTrue(ServiceRuntime.isUnsupported(resetPkg))
+    }
 }

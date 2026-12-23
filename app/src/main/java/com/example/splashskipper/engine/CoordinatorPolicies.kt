@@ -12,10 +12,13 @@ object ClickFailureCodes {
 
 /** Calibratable timing constants for bounded retries (all in milliseconds). */
 object CoordinatorTiming {
-    const val ARM_RETRY_WINDOW_MS = 600L
+    /** v0.4.2: cold-start PendingArm window widened from 600ms to 1500ms (still polls every 100ms). */
+    const val ARM_RETRY_WINDOW_MS = 1_500L
     const val ARM_RETRY_INTERVAL_MS = 100L
-    const val ROOT_RETRY_WINDOW_MS = 600L
+    /** v0.4.2: in-session root-unavailable retry window widened from 600ms to 1200ms. */
+    const val ROOT_RETRY_WINDOW_MS = 1_200L
     const val ROOT_RESCAN_DELAY_MS = 150L
+    /** Unchanged: extraction failures retry 150 -> 300 -> 600 -> 600 ms inside one session. */
     val EXTRACTION_RETRY_DELAYS_MS = listOf(150L, 300L, 600L, 600L)
     const val GESTURE_CALLBACK_TIMEOUT_MS = 800L
     const val GESTURE_RECONFIRM_DELAY_MS = 150L
@@ -100,6 +103,44 @@ class UnsupportedPackageDeduper {
     fun isRecorded(packageName: String): Boolean = packageName in recorded
 
     fun packages(): Set<String> = recorded.toSet()
+}
+
+/**
+ * Process-lifetime tracker for "possibly unsupported" apps (v0.4.2, round 10).
+ *
+ * An app is only reported after [threshold] CONSECUTIVE sessions end with exhausted extraction
+ * retries, and at most once per process. Any successful extraction for that package resets its
+ * streak, so a single transient timeout/cold-start failure never permanently labels an app as
+ * unsupported and never writes a SAFE_ABORT record.
+ */
+class ExtractionFailureTracker(
+    private val threshold: Int = DEFAULT_UNSUPPORTED_FAILURE_THRESHOLD
+) {
+    init {
+        require(threshold >= 1) { "threshold must be >= 1" }
+    }
+
+    private val consecutiveFailures = HashMap<String, Int>()
+    private val reported = LinkedHashSet<String>()
+
+    /** @return true only the first time [packageName] reaches [threshold] consecutive failures. */
+    fun onExtractionFailure(packageName: String): Boolean {
+        val count = (consecutiveFailures[packageName] ?: 0) + 1
+        consecutiveFailures[packageName] = count
+        return if (count >= threshold) reported.add(packageName) else false
+    }
+
+    fun onExtractionSuccess(packageName: String) {
+        consecutiveFailures.remove(packageName)
+    }
+
+    fun consecutiveFailures(packageName: String): Int = consecutiveFailures[packageName] ?: 0
+
+    fun reportedPackages(): Set<String> = reported.toSet()
+
+    companion object {
+        const val DEFAULT_UNSUPPORTED_FAILURE_THRESHOLD = 2
+    }
 }
 
 fun IntRect.nearlyEquals(other: IntRect, tolerancePx: Int): Boolean =
@@ -225,7 +266,7 @@ object SessionMessagePolicy {
 }
 
 /**
- * Bounded root retry inside the first 600ms of a session (every 150ms, counts toward scans).
+ * Bounded root retry inside the first 1200ms of a session (every 150ms, counts toward scans).
  * Returns null once the retry window is exhausted -> the session ends silently as TRANSIENT_FAILURE.
  */
 object RootRetryPolicy {
