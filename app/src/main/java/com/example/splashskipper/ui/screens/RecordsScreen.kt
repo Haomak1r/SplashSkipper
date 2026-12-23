@@ -58,6 +58,7 @@ import com.example.splashskipper.data.SkipRecord
 import com.example.splashskipper.ui.components.AdaptiveStatRow
 import com.example.splashskipper.ui.components.ExpandableCard
 import com.example.splashskipper.ui.components.IconBadge
+import com.example.splashskipper.ui.components.MascotImage
 import com.example.splashskipper.ui.components.PrimaryButton
 import com.example.splashskipper.ui.components.RecordFilter
 import com.example.splashskipper.ui.components.RecordListEntry
@@ -66,9 +67,7 @@ import com.example.splashskipper.ui.components.ScreenBackground
 import com.example.splashskipper.ui.components.ScreenHeader
 import com.example.splashskipper.ui.components.SecondaryButton
 import com.example.splashskipper.ui.components.StatSpec
-import com.example.splashskipper.ui.components.WeeklySkipChartCard
 import com.example.splashskipper.ui.components.buildRecordListEntries
-import com.example.splashskipper.ui.components.buildWeeklySkipStats
 import com.example.splashskipper.ui.components.filterRecords
 import com.example.splashskipper.ui.components.recordRawDetails
 import com.example.splashskipper.ui.components.recordsCsvFileName
@@ -110,9 +109,6 @@ fun RecordsScreen(
     val entries = remember(filteredRecords, today) {
         buildRecordListEntries(filteredRecords, today)
     }
-    val weeklyStats = remember(records.records, today) {
-        buildWeeklySkipStats(records.records, today)
-    }
 
     ScreenBackground {
         LazyColumn(
@@ -138,10 +134,6 @@ fun RecordsScreen(
                         }
                     }
                 )
-            }
-
-            item(key = "weekly") {
-                WeeklySkipChartCard(stats = weeklyStats)
             }
 
             item(key = "stats") {
@@ -184,6 +176,7 @@ fun RecordsScreen(
                     ExplainLine("未匹配", "达到扫描上限仍未确认、发现多个相似按钮而放弃，或发现疑似跳过按钮但被安全门槛拒绝时的诊断原因（只记录门槛类型、候选类型与九宫格位置，不保存任何屏幕文字）。")
                     ExplainLine("安全中止", "因敏感页面、只能点击全屏区域、界面结构异常等原因主动放弃；同一应用连续无法读取时只提示一次。")
                     ExplainLine("点击失败", "点击动作未能派发、被系统取消/拒绝，或重扫后按钮位置不稳定而放弃，不会循环重试。")
+                    ExplainLine("已退出误触跳转", "开启「误触保护」后，开屏期间误跳到浏览器、应用商店等落地页时会自动按一次返回键退出（每会话最多一次）。")
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "最多保留 ${RecordsRepository.MAX_RECORDS} 条记录，只包含时间、包名、结果状态、规则 ID、候选类型和原因代码；默认显示中文说明，长按任意记录可查看原始代码并复制。",
@@ -234,8 +227,8 @@ fun RecordsScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 26.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            IconBadge(icon = Icons.Default.Info, tint = scheme.onSurfaceVariant, size = 44.dp)
-                            Spacer(Modifier.height(10.dp))
+                            MascotImage(size = 104.dp, modifier = Modifier.testTag("records_empty_mascot"))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "还没有记录。先在「应用」里勾选一个应用，再打开它试试。",
                                 style = MaterialTheme.typography.bodyMedium,

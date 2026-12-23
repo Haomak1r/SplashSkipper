@@ -22,8 +22,6 @@ import com.example.splashskipper.data.ReasonCodes
 import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.RecordsState
 import com.example.splashskipper.data.SkipRecord
-import com.example.splashskipper.ui.components.buildWeeklySkipStats
-import com.example.splashskipper.ui.components.weeklyStatsContentDescription
 import com.example.splashskipper.ui.screens.RecordsScreen
 import java.time.LocalDate
 import java.time.ZoneId
@@ -117,21 +115,19 @@ class RecordsScreenUiTest {
     }
 
     @Test
-    fun weeklyChartCardAndFilterChipsRender() {
+    fun statsCardsAndFilterChipsRenderWithoutWeeklyChart() {
         val records = mixedRecords()
         rule.setContent { RecordsContent(records) }
         rule.waitForIdle()
 
-        // Weekly chart card: title, total, 200-record note, merged accessibility description.
-        rule.onNodeWithText("最近 7 天").assertExists()
-        rule.onNodeWithText("共跳过 1 次").assertExists()
-        rule.onNodeWithText("基于最近 200 条记录统计").assertExists()
-        val expectedDescription = weeklyStatsContentDescription(buildWeeklySkipStats(records, today))
-        rule.onNodeWithContentDescription(expectedDescription).assertExists()
-        rule.onNodeWithContentDescription("最近 7 天跳过统计：", substring = true).assertExists()
+        // Round 8 B: the 7-day chart moved to the Stats page and is no longer duplicated here.
+        rule.onNodeWithText("最近 7 天").assertDoesNotExist()
+        rule.onNodeWithText("基于最近 200 条记录统计").assertDoesNotExist()
+        rule.onNodeWithText("今日已跳过").assertExists()
+        rule.onNodeWithText("累计已跳过").assertExists()
 
-        // Result filter chips exist and "全部" is selected by default.
-        for (label in listOf("全部", "已跳过", "仅识别", "已点击", "未成功")) {
+        // Result filter chips exist (including 误触回弹) and "全部" is selected by default.
+        for (label in listOf("全部", "已跳过", "仅识别", "已点击", "误触回弹", "未成功")) {
             rule.onNodeWithText(label).assertExists()
         }
         rule.onNodeWithTag("record_filter_ALL").assertIsSelected()
@@ -139,6 +135,27 @@ class RecordsScreenUiTest {
         // 5.B: CSV export entry exists on the records page (enabled even when records are empty).
         rule.onNodeWithTag("records_export_button").assertExists()
         rule.onNodeWithText("导出记录").assertExists()
+    }
+
+    @Test
+    fun revertedFilterShowsOnlyJumpRevertedRecords() {
+        val reverted = SkipRecord(
+            id = 20,
+            timestampMs = today.atTime(9, 5).atZone(zone).toInstant().toEpochMilli(),
+            packageName = pkgVerified,
+            result = RecordResult.JUMP_REVERTED,
+            targetPackage = "com.android.vending"
+        )
+        val verified = record(21, today, 9, pkgAbort, RecordResult.CLICK_VERIFIED_GONE)
+        rule.setContent { RecordsContent(listOf(reverted, verified)) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("record_filter_REVERTED").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("record_filter_REVERTED").assertIsSelected()
+        rule.onNodeWithText("已跳过应用").assertExists()
+        rule.onNodeWithText("中止应用").assertDoesNotExist()
+        rule.onNodeWithText("已退出误触跳转").assertExists()
+        rule.onNodeWithText("已退出跳转到：com.android.vending", substring = true).assertExists()
     }
 
     @Test
@@ -214,9 +231,6 @@ class RecordsScreenUiTest {
         rule.setContent { RecordsContent(records) }
         rule.waitForIdle()
 
-        // No verified skips in the window: the weekly card shows its low-key empty copy.
-        rule.onNodeWithText("还没有跳过记录").assertExists()
-        rule.onNodeWithText("共跳过 0 次").assertExists()
         rule.onNodeWithText("仅识别应用").assertExists()
 
         rule.onNodeWithTag("record_filter_VERIFIED").performClick()

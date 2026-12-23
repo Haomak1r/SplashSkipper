@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +61,7 @@ import com.example.splashskipper.ui.screens.HomeScreen
 import com.example.splashskipper.ui.screens.RecordsScreen
 import com.example.splashskipper.ui.screens.ServiceSetupScreen
 import com.example.splashskipper.ui.screens.SettingsScreen
+import com.example.splashskipper.ui.screens.StatsScreen
 import com.example.splashskipper.ui.screens.WelcomeScreen
 import kotlinx.coroutines.launch
 
@@ -72,7 +74,7 @@ object Routes {
     const val MAIN_APPS = "main_apps"
 }
 
-private enum class MainTab { HOME, APPS, RECORDS, SETTINGS }
+private enum class MainTab { HOME, APPS, STATS, RECORDS, SETTINGS }
 
 @Composable
 fun SplashSkipperRoot(container: AppContainer) {
@@ -117,6 +119,7 @@ fun SplashSkipperRoot(container: AppContainer) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.refreshAccessibilityEnabled(context)
         vm.refreshAppList()
+        vm.refreshSystemPermissions(context)
     }
 
     val openAccessibilitySettings: () -> Unit = {
@@ -127,7 +130,7 @@ fun SplashSkipperRoot(container: AppContainer) {
         if (!opened) {
             showSnackbar(
                 SnackbarMessage(
-                    "无法打开应用信息页，请手动打开：设置 → 应用 → 查看全部应用 → 开屏跳过助手"
+                    "无法打开应用信息页，请手动打开：设置 → 应用 → 查看全部应用 → 清屏"
                 )
             )
         }
@@ -356,6 +359,13 @@ private fun MainScaffold(
                         colors = navColors
                     )
                     NavigationBarItem(
+                        selected = tab == MainTab.STATS,
+                        onClick = { selectTab(MainTab.STATS) },
+                        icon = { Icon(Icons.Default.Star, contentDescription = null) },
+                        label = { Text("统计") },
+                        colors = navColors
+                    )
+                    NavigationBarItem(
                         selected = tab == MainTab.RECORDS,
                         onClick = { selectTab(MainTab.RECORDS) },
                         icon = { Icon(Icons.Default.DateRange, contentDescription = null) },
@@ -404,6 +414,11 @@ private fun MainScaffold(
                         openOptionsPackage = openOptionsPackage,
                         onOpenOptionsHandled = { openOptionsPackage = null }
                     )
+                    MainTab.STATS -> StatsScreen(
+                        uiState = uiState,
+                        appListState = appListState,
+                        iconLoader = iconLoader
+                    )
                     MainTab.RECORDS -> RecordsScreen(
                         records = uiState.records,
                         appLabels = appLabels,
@@ -425,6 +440,20 @@ private fun MainScaffold(
                         onClearRecords = { vm.clearRecords() },
                         onShowSnackbar = showSnackbar,
                         onToggleSkipToast = { vm.setSkipToastEnabled(it) },
+                        onToggleKeepAliveNotification = { vm.setKeepAliveNotificationEnabled(it) },
+                        onToggleAccidentalJumpGuard = { vm.setAccidentalJumpGuardEnabled(it) },
+                        onOpenBatteryOptimizationSettings = {
+                            val opened = SystemSettingsNavigator.requestIgnoreBatteryOptimizations(context)
+                            if (!opened) {
+                                showSnackbar(SnackbarMessage("无法打开电池优化设置，请在系统设置中手动将清屏设为不限制"))
+                            }
+                        },
+                        onOpenAutoStartSettings = {
+                            val opened = SystemSettingsNavigator.openAutoStartSettings(context)
+                            if (!opened) {
+                                showSnackbar(SnackbarMessage("无法打开自启动管理，请在本应用的应用信息页中手动允许后台运行"))
+                            }
+                        },
                         onOpenDebugFixture = openFixture,
                         pendingImport = pendingImport,
                         onExportSettings = { uri -> vm.exportSettings(uri) },

@@ -1,6 +1,8 @@
 package com.example.splashskipper.ui.screens
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -65,6 +67,7 @@ import com.example.splashskipper.ui.components.AdaptiveButtonPair
 import com.example.splashskipper.ui.components.ExpandableCard
 import com.example.splashskipper.ui.components.IconBadge
 import com.example.splashskipper.ui.components.InfoBanner
+import com.example.splashskipper.ui.components.MascotImage
 import com.example.splashskipper.ui.components.PrimaryButton
 import com.example.splashskipper.ui.components.RestrictedSettingsGuideCard
 import com.example.splashskipper.ui.components.ScreenBackground
@@ -89,6 +92,10 @@ fun SettingsScreen(
     onClearRecords: () -> Unit,
     onShowSnackbar: (SnackbarMessage) -> Unit,
     onToggleSkipToast: (Boolean) -> Unit,
+    onToggleKeepAliveNotification: (Boolean) -> Unit = {},
+    onToggleAccidentalJumpGuard: (Boolean) -> Unit = {},
+    onOpenBatteryOptimizationSettings: () -> Unit = {},
+    onOpenAutoStartSettings: () -> Unit = {},
     onOpenDebugFixture: (() -> Unit)? = null,
     pendingImport: SettingsBackupData? = null,
     onExportSettings: (Uri) -> Unit = {},
@@ -117,6 +124,11 @@ fun SettingsScreen(
     val importSettingsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onImportSettings(uri) }
+    // Optional POST_NOTIFICATIONS request (Android 13+): refusing keeps everything working, the
+    // keep-alive foreground service simply stays invisible in the notification shade.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Result is reflected on the next ON_RESUME via refreshSystemPermissions. */ }
 
     val statusAccent = when (status) {
         ServiceStatus.RUNNING -> if (dark) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
@@ -338,10 +350,161 @@ fun SettingsScreen(
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "下拉通知栏，编辑快捷开关，可把「开屏跳过助手」磁贴拖到快捷设置中，随时暂停或恢复。",
+                    text = "下拉通知栏，编辑快捷开关，可把「清屏」磁贴拖到快捷设置中，随时暂停或恢复。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
+            }
+
+            // ---- Boot auto-start & keep-alive checklist (Round 8 C) ----
+            SectionCard(title = "开机自启与保活") {
+                val serviceRunning = status == ServiceStatus.RUNNING
+                ChecklistRow(
+                    title = "无障碍服务",
+                    status = if (serviceRunning) "运行中" else "未开启",
+                    statusOk = serviceRunning,
+                    actionLabel = "去开启",
+                    onAction = onOpenAccessibilitySettings,
+                    testTag = "keepalive_check_accessibility"
+                )
+                HorizontalDivider(
+                    color = scheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .toggleable(
+                            value = uiState.settings.keepAliveNotificationEnabled,
+                            role = Role.Switch,
+                            onValueChange = { checked ->
+                                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !uiState.notificationsGranted
+                                ) {
+                                    runCatching {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }
+                                onToggleKeepAliveNotification(checked)
+                            }
+                        )
+                        .testTag("keep_alive_switch")
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "常驻通知与保活（推荐）",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "显示低优先级常驻通知「清屏运行中 · 今日已拦截 N 次」，在清理后台后提高进程存活率；关闭总开关或撤回同意时自动停止。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Text(
+                                text = if (uiState.notificationsGranted) {
+                                    "通知权限：已允许"
+                                } else {
+                                    "通知权限：未授权（拒绝后保活服务仍运行，但常驻通知不可见）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = uiState.settings.keepAliveNotificationEnabled,
+                        onCheckedChange = null
+                    )
+                }
+                HorizontalDivider(
+                    color = scheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                ChecklistRow(
+                    title = "电池优化",
+                    status = if (uiState.batteryOptimizationIgnored) "已忽略（不限制）" else "未忽略",
+                    statusOk = uiState.batteryOptimizationIgnored,
+                    actionLabel = "设置为不限制",
+                    onAction = onOpenBatteryOptimizationSettings,
+                    enabled = !uiState.batteryOptimizationIgnored,
+                    testTag = "keepalive_check_battery"
+                )
+                HorizontalDivider(
+                    color = scheme.outlineVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                ChecklistRow(
+                    title = "自启动管理（小米/华为/荣耀/OPPO/vivo/三星等）",
+                    status = "无法可靠检测",
+                    statusOk = null,
+                    actionLabel = "去设置",
+                    onAction = onOpenAutoStartSettings,
+                    testTag = "keepalive_check_autostart"
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "请在系统里允许清屏自启动、后台运行，并在最近任务中锁定清屏。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "开机自启",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "无障碍服务由系统在开机后自动重新连接，清屏会在开机后同时恢复常驻通知以确保尽快工作。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+
+            // ---- Accidental-jump guard (Round 8 D, experimental, default off) ----
+            SectionCard(title = "误触保护") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics(mergeDescendants = true) {}
+                        .toggleable(
+                            value = uiState.settings.accidentalJumpGuardEnabled,
+                            role = Role.Switch,
+                            onValueChange = onToggleAccidentalJumpGuard
+                        )
+                        .testTag("accidental_jump_guard_switch")
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "开屏期间自动退出误触跳转（实验）",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "开屏启动窗口内若误触跳到浏览器、应用商店、购物或短视频等落地页，会自动按一次系统返回键尝试退回源应用（每会话最多一次，计入每会话最多 2 次动作上限）。仅读取当前前台应用包名判断是否跳转，不读取其他应用内容；正常跳转也可能被退回，请先用「仅识别」观察后再决定是否长期开启。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = uiState.settings.accidentalJumpGuardEnabled,
+                        onCheckedChange = null
+                    )
+                }
             }
 
             // ---- Local records ----
@@ -356,7 +519,7 @@ fun SettingsScreen(
                             color = scheme.onSurface
                         )
                         Text(
-                            text = "最多保留 200 条，只含时间、包名、结果、规则 ID、候选类型和原因代码；记录只保存在本机。",
+                            text = "记录最多保留 200 条，只含时间、包名、结果、规则 ID、候选类型、原因代码与诊断九宫格/目标包名；按应用拦截统计独立累计，淘汰记录不减计数。全部只保存在本机。",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
@@ -370,7 +533,8 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = uiState.records.records.isNotEmpty() ||
                         uiState.records.totalTriggers > 0L ||
-                        uiState.records.totalVerified > 0L,
+                        uiState.records.totalVerified > 0L ||
+                        uiState.records.perAppStats.isNotEmpty(),
                     icon = Icons.Default.Delete
                 )
             }
@@ -468,11 +632,11 @@ fun SettingsScreen(
                 expanded = expandedHelp == "start",
                 onToggle = { expandedHelp = if (expandedHelp == "start") null else "start" }
             ) {
-                HelpStep(1, "完成披露同意，并在系统无障碍设置中开启“开屏跳过助手”，确保首页状态为“正在运行”。")
+                HelpStep(1, "完成披露同意，并在系统无障碍设置中开启“清屏”，确保首页状态为“正在运行”。")
                 HelpStep(2, "在“应用”里勾选需要处理的应用；新勾选的应用默认是“仅识别”。")
                 HelpStep(3, "保持“仅识别”打开一次该应用，回到“记录”查看是否出现“仅匹配”以及候选类型与原因说明。")
                 HelpStep(4, "确认识别可靠后，再把该应用切换为“自动点击”。弱规则（单独的“跳过/关闭/×”）首次识别只记录、不点击，验证一次后再次识别才会自动点击。")
-                HelpStep(5, "预览结果只在应用内查看，不发送通知（未申请通知权限）。")
+                HelpStep(5, "预览结果只在应用内查看；只有「开机自启与保活」的可选常驻通知会用到通知权限（Android 13+，可拒绝）。")
             }
             ExpandableCard(
                 title = "每次启动的识别限制",
@@ -493,7 +657,7 @@ fun SettingsScreen(
                 onToggle = { expandedHelp = if (expandedHelp == "rom") null else "rom" }
             ) {
                 Text(
-                    text = "MIUI/HyperOS、ColorOS、OriginOS、EMUI/MagicOS 等可能在省电、隐私保护、重启或清理后台时关闭无障碍服务。如果首页显示“已授权但未运行”，请重新开启无障碍服务，并在系统设置中允许本应用后台运行（本应用不会申请自启动或电池白名单权限）。HarmonyOS NEXT 不运行 Android APK。",
+                    text = "MIUI/HyperOS、ColorOS、OriginOS、EMUI/MagicOS 等可能在省电、隐私保护、重启或清理后台时关闭无障碍服务。如果首页显示“已授权但未运行”，请重新开启无障碍服务，并在上方「开机自启与保活」中开启常驻通知、设置为不限制电池优化，并在系统自启动管理中允许清屏后台运行；清屏不会尝试绕过系统限制。HarmonyOS NEXT 不运行 Android APK。",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -513,7 +677,7 @@ fun SettingsScreen(
             if (BuildConfig.DEBUG && onOpenDebugFixture != null) {
                 SectionCard(title = "调试（仅 Debug 构建）") {
                     Text(
-                        text = "内置“模拟开屏广告”测试页仅用于在真机上验证识别与点击流程，不代表任何真实第三方 App 已适配。Debug 构建会为“开屏跳过助手”自身注入与 com.example.fixture 示例专属规则相同的测试规则。",
+                        text = "内置“模拟开屏广告”测试页仅用于在真机上验证识别与点击流程，不代表任何真实第三方 App 已适配。Debug 构建会为“清屏”自身注入与 com.example.fixture 示例专属规则相同的测试规则。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
@@ -526,12 +690,32 @@ fun SettingsScreen(
                 }
             }
 
-            Text(
-                text = "开屏跳过助手 v${BuildConfig.VERSION_NAME}（versionCode ${BuildConfig.VERSION_CODE}）",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 24.dp)
-            )
+            SectionCard(title = "关于清屏", modifier = Modifier.testTag("about_qingping")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MascotImage(size = 76.dp, modifier = Modifier.testTag("about_mascot"))
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "清屏",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = "版本 ${BuildConfig.VERSION_NAME}（versionCode ${BuildConfig.VERSION_CODE}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                        Text(
+                            text = "看板娘：小清（AI 生成插画，doubao-seedream-5.0-pro）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
         }
     }
 
@@ -603,7 +787,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清除本地记录？") },
-            text = { Text("将删除全部处理记录，并把今日与累计的已跳过/识别次数归零。应用选择和同意状态不受影响。") },
+            text = { Text("将删除全部处理记录，并把今日与累计的已跳过/识别次数、按应用拦截统计与误触回弹次数归零。应用选择和同意状态不受影响。") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
@@ -644,6 +828,53 @@ fun SettingsScreen(
                 ) { Text("取消") }
             }
         )
+    }
+}
+
+@Composable
+private fun ChecklistRow(
+    title: String,
+    status: String,
+    statusOk: Boolean?,
+    actionLabel: String,
+    onAction: () -> Unit,
+    testTag: String,
+    enabled: Boolean = true
+) {
+    val scheme = MaterialTheme.colorScheme
+    val statusColor = when (statusOk) {
+        true -> if (isSystemInDarkTheme()) Color(0xFF7BDCA2) else Color(0xFF1B7F45)
+        false -> scheme.error
+        null -> scheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = scheme.onSurface
+            )
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        TextButton(
+            onClick = onAction,
+            enabled = enabled,
+            modifier = Modifier.testTag("${testTag}_action")
+        ) {
+            Text(actionLabel)
+        }
     }
 }
 

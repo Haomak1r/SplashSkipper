@@ -24,7 +24,8 @@ class AppContainer(
     prefsFileName: String = "splash_skipper_prefs"
 ) {
     val appContext: Context = context.applicationContext
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Process-lifetime scope shared with the keep-alive controller. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val dataStore: DataStore<Preferences> = PreferenceDataStoreFactory.create {
         appContext.preferencesDataStoreFile(prefsFileName)

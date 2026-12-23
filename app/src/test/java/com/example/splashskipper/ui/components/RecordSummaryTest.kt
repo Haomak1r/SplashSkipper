@@ -86,5 +86,7 @@ class RecordSummaryTest {
             "上次：发现只写「跳过」的按钮。可在应用行的「更多选项」中开启弱文案识别，并先用仅识别验证 · 今天 12:06",
             appLastRecordSummary(weakSeen, today)
         )
+        val reverted = record(11, "com.example.a", LocalDateTime.of(2026, 12, 22, 12, 7), RecordResult.JUMP_REVERTED)
+        assertEquals("上次：已退出误触跳转 · 今天 12:07", appLastRecordSummary(reverted, today))
     }
 }

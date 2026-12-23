@@ -326,7 +326,7 @@ fun serviceStatusDetail(uiState: UiState, status: ServiceStatus): String = when 
         if (!uiState.settings.consentAccepted) {
             "尚未同意无障碍用途说明，服务不会处理任何应用。"
         } else {
-            "尚未在系统无障碍设置中开启“开屏跳过助手”。"
+            "尚未在系统无障碍设置中开启“清屏”。"
         }
     ServiceStatus.CONFIRMING ->
         "正在确认服务状态…"
@@ -678,6 +678,7 @@ fun recordResultColor(result: RecordResult): Color {
         RecordResult.CLICK_DISPATCHED, RecordResult.MATCH_ONLY -> MaterialTheme.colorScheme.primary
         RecordResult.CLICK_FAILED, RecordResult.SAFE_ABORT -> MaterialTheme.colorScheme.error
         RecordResult.NO_MATCH -> MaterialTheme.colorScheme.onSurfaceVariant
+        RecordResult.JUMP_REVERTED -> MaterialTheme.colorScheme.secondary
     }
 }
 
@@ -780,9 +781,9 @@ fun RestrictedSettingsGuideCard(
         )
         Spacer(Modifier.height(8.dp))
         val steps = listOf(
-            "先触发受限提示：在系统无障碍列表中尝试打开“开屏跳过助手”，看到受限提示后点“知道了 / 确定”。",
+            "先触发受限提示：在系统无障碍列表中尝试打开“清屏”，看到受限提示后点“知道了 / 确定”。",
             "允许受限设置：点击下方“打开本应用的应用信息页”，在应用信息页点右上角 ⋮（部分机型在页面底部或“更多”中）→ 选择“允许受限设置”，并按提示验证锁屏密码。",
-            "回到无障碍设置：返回本应用，再次点击“去开启无障碍服务”/“打开无障碍设置”，打开“开屏跳过助手”的开关。"
+            "回到无障碍设置：返回本应用，再次点击“去开启无障碍服务”/“打开无障碍设置”，打开“清屏”的开关。"
         )
         steps.forEachIndexed { index, line ->
             Row(modifier = Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {

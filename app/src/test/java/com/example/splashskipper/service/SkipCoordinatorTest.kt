@@ -838,6 +838,91 @@ class SkipCoordinatorTest {
         assertTrue(runner.requests.isEmpty())
     }
 
+    // ---------------------------------------------------------------- D accidental-jump guard
+
+    private fun accidentalGuardSettings(enabled: Boolean): AppSettings = AppSettings(
+        consentAccepted = true,
+        consentVersion = 3,
+        masterEnabled = true,
+        accidentalJumpGuardEnabled = enabled,
+        apps = mapOf(target to AppConfig(selected = true, autoClick = true, everMatchedInPreview = true))
+    )
+
+    @Test
+    fun accidentalJumpGuardRevertsLandingPageAndRecordsJumpReverted() {
+        val browser = "com.android.chrome"
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(accidentalGuardSettings(enabled = true))
+        waitUntil(description = "guard settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(120L)
+
+        // Ad accidentally jumps to the browser during the launch window.
+        gateway.rootPkg = browser
+        gateway.scan = rootedScan(browser, buildSnapshot(browser, includeButton = false))
+        nowRef.addAndGet(200L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
+        val repo = container!!.recordsRepository
+        waitUntil(description = "BACK action called once") { gateway.backCalls.get() == 1 }
+        waitUntil(description = "JUMP_REVERTED record") {
+            repo.state.value.records.any { it.result == RecordResult.JUMP_REVERTED }
+        }
+        val record = repo.state.value.records.single()
+        assertEquals(RecordResult.JUMP_REVERTED, record.result)
+        assertEquals(target, record.packageName)
+        assertEquals(browser, record.targetPackage)
+        assertEquals(null, record.reasonCode)
+        assertTrue(runner.requests.isEmpty())
+
+        // Per-app reverted statistics increment for the protected source app.
+        waitUntil(description = "per-app reverted stats") {
+            repo.state.value.perAppStats[target]?.totalReverted == 1L
+        }
+        val stat = repo.state.value.perAppStats.getValue(target)
+        assertEquals(1, stat.todayReverted)
+        assertEquals(1L, stat.totalReverted)
+        assertEquals(0L, stat.totalVerified)
+
+        // No further BACK press in the same session/afterwards.
+        nowRef.addAndGet(500L)
+        sendContent(target)
+        Thread.sleep(250L)
+        assertEquals(1, gateway.backCalls.get())
+        assertEquals(1, repo.state.value.records.size)
+    }
+
+    @Test
+    fun accidentalJumpGuardIsOffByDefaultAndDoesNotPressBack() {
+        val browser = "com.android.chrome"
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(accidentalGuardSettings(enabled = false))
+        waitUntil(description = "guard settings applied") { gateway.applied.isNotEmpty() }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(120L)
+
+        gateway.rootPkg = browser
+        gateway.scan = rootedScan(browser, buildSnapshot(browser, includeButton = false))
+        nowRef.addAndGet(200L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
+        waitUntil(description = "second scan evaluated") { gateway.scanRootCalls.get() >= 2 }
+        Thread.sleep(150L)
+        assertEquals(0, gateway.backCalls.get())
+        assertTrue(container!!.recordsRepository.state.value.records.none { it.result == RecordResult.JUMP_REVERTED })
+        assertTrue(container!!.recordsRepository.state.value.perAppStats.isEmpty())
+    }
+
     private class FakeGateway : CoordinatorGateway {
         override val servicePackageName: String = "com.example.splashskipper"
 
@@ -858,6 +943,10 @@ class SkipCoordinatorTest {
         val rootReads = AtomicInteger(0)
         val rootPackageReads = AtomicInteger(0)
         val scanRootCalls = AtomicInteger(0)
+        val backCalls = AtomicInteger(0)
+
+        @Volatile
+        var backResult: Boolean = true
 
         override val rootPackageName: String?
             get() {
@@ -880,10 +969,16 @@ class SkipCoordinatorTest {
 
         override fun resolveAppLabel(packageName: String): String? = labels[packageName]
 
+        override fun performGlobalBack(): Boolean {
+            backCalls.incrementAndGet()
+            return backResult
+        }
+
         fun resetCounters() {
             rootReads.set(0)
             rootPackageReads.set(0)
             scanRootCalls.set(0)
+            backCalls.set(0)
             applied.clear()
         }
     }

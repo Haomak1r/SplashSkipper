@@ -37,11 +37,24 @@ enum class RecordResult(val label: String) {
     CLICK_VERIFIED_GONE("点击后按钮消失"),
     NO_MATCH("未匹配"),
     SAFE_ABORT("安全中止"),
-    CLICK_FAILED("点击失败");
+    CLICK_FAILED("点击失败"),
+    JUMP_REVERTED("已退出误触跳转");
 
     fun countsAsTrigger(): Boolean =
         this == MATCH_ONLY || this == CLICK_DISPATCHED || this == CLICK_VERIFIED_GONE || this == CLICK_FAILED
 }
+
+/**
+ * Per-app interception statistics persisted independently of the 200-record ring list, so evicting
+ * old records never decreases these counters. today* values reset when the local date flips.
+ */
+@Serializable
+data class AppStat(
+    val todayVerified: Int = 0,
+    val totalVerified: Long = 0L,
+    val todayReverted: Int = 0,
+    val totalReverted: Long = 0L
+)
 
 object ReasonCodes {
     const val PREVIEW_MODE = "PREVIEW_MODE"
@@ -93,7 +106,9 @@ data class SkipRecord(
     val candidateType: String? = null,
     val reasonCode: String? = null,
     /** Near-miss diagnostics only: 3x3 grid cell of the rejected candidate ("左上".."右下"). */
-    val region: String? = null
+    val region: String? = null,
+    /** JUMP_REVERTED records only: the landing package that was left via system BACK. */
+    val targetPackage: String? = null
 )
 
 data class RecordsState(
@@ -102,7 +117,9 @@ data class RecordsState(
     val todayTriggers: Int = 0,
     val totalVerified: Long = 0L,
     val todayVerified: Int = 0,
-    val todayDate: String = ""
+    val todayDate: String = "",
+    /** Per-package interception / accidental-jump-revert counters (independent of the 200-record list). */
+    val perAppStats: Map<String, AppStat> = emptyMap()
 ) {
     fun todayTriggersFor(today: String): Int = if (todayDate == today) todayTriggers else 0
 
@@ -111,6 +128,9 @@ data class RecordsState(
 
 @Serializable
 private data class RecordsWrapper(val records: List<SkipRecord> = emptyList())
+
+@Serializable
+private data class PerAppStatsWrapper(val stats: Map<String, AppStat> = emptyMap())
 
 /**
  * Local record store backed by Preferences DataStore. At most [MAX_RECORDS] records are kept.
@@ -176,6 +196,7 @@ class RecordsRepository(
             prefs[KEY_TOTAL_VERIFIED] = 0L
             prefs[KEY_TODAY_VERIFIED] = 0
             prefs[KEY_TODAY_DATE] = todayProvider()
+            prefs[KEY_PER_APP_STATS] = json.encodeToString(PerAppStatsWrapper(emptyMap()))
         }
         Unit
     }
@@ -186,15 +207,33 @@ class RecordsRepository(
             val updated = (listOf(record) + existing).take(MAX_RECORDS)
             prefs[KEY_RECORDS] = json.encodeToString(RecordsWrapper(updated))
             val today = todayProvider()
+            val todayChanged = prefs[KEY_TODAY_DATE].orEmpty() != today
+            var stats = readStatsForWrite(prefs, todayChanged)
+            ensureToday(prefs, today)
             if (record.result.countsAsTrigger()) {
-                ensureToday(prefs, today)
                 prefs[KEY_TOTAL_TRIGGERS] = (prefs[KEY_TOTAL_TRIGGERS] ?: 0L) + 1L
                 prefs[KEY_TODAY_TRIGGERS] = (prefs[KEY_TODAY_TRIGGERS] ?: 0) + 1
             }
             if (record.result == RecordResult.CLICK_VERIFIED_GONE) {
-                ensureToday(prefs, today)
                 prefs[KEY_TOTAL_VERIFIED] = (prefs[KEY_TOTAL_VERIFIED] ?: 0L) + 1L
                 prefs[KEY_TODAY_VERIFIED] = (prefs[KEY_TODAY_VERIFIED] ?: 0) + 1
+                val current = stats[record.packageName] ?: AppStat()
+                stats = stats + (record.packageName to current.copy(
+                    todayVerified = current.todayVerified + 1,
+                    totalVerified = current.totalVerified + 1L
+                ))
+            }
+            if (record.result == RecordResult.JUMP_REVERTED) {
+                val current = stats[record.packageName] ?: AppStat()
+                stats = stats + (record.packageName to current.copy(
+                    todayReverted = current.todayReverted + 1,
+                    totalReverted = current.totalReverted + 1L
+                ))
+            }
+            if (stats != parsePerAppStats(prefs) || todayChanged) {
+                if (stats.isNotEmpty() || prefs.contains(KEY_PER_APP_STATS)) {
+                    prefs[KEY_PER_APP_STATS] = json.encodeToString(PerAppStatsWrapper(stats))
+                }
             }
         }
     }
@@ -203,6 +242,10 @@ class RecordsRepository(
         safeEdit { prefs ->
             val list = parseRecords(prefs)
             val idx = list.indexOfFirst { it.id == recordId }
+            val today = todayProvider()
+            val todayChanged = prefs[KEY_TODAY_DATE].orEmpty() != today
+            var stats = readStatsForWrite(prefs, todayChanged)
+            ensureToday(prefs, today)
             if (idx >= 0) {
                 val old = list[idx]
                 if (old.result != newResult) {
@@ -212,13 +255,37 @@ class RecordsRepository(
                     if (newResult == RecordResult.CLICK_VERIFIED_GONE) {
                         // Only increment when upgrading from another state; repeating the same
                         // verification update must not double count.
-                        val today = todayProvider()
-                        ensureToday(prefs, today)
                         prefs[KEY_TOTAL_VERIFIED] = (prefs[KEY_TOTAL_VERIFIED] ?: 0L) + 1L
                         prefs[KEY_TODAY_VERIFIED] = (prefs[KEY_TODAY_VERIFIED] ?: 0) + 1
+                        val current = stats[old.packageName] ?: AppStat()
+                        stats = stats + (old.packageName to current.copy(
+                            todayVerified = current.todayVerified + 1,
+                            totalVerified = current.totalVerified + 1L
+                        ))
+                    } else if (newResult == RecordResult.JUMP_REVERTED) {
+                        val current = stats[old.packageName] ?: AppStat()
+                        stats = stats + (old.packageName to current.copy(
+                            todayReverted = current.todayReverted + 1,
+                            totalReverted = current.totalReverted + 1L
+                        ))
                     }
                 }
             }
+            if (todayChanged || stats != parsePerAppStats(prefs)) {
+                if (stats.isNotEmpty() || prefs.contains(KEY_PER_APP_STATS)) {
+                    prefs[KEY_PER_APP_STATS] = json.encodeToString(PerAppStatsWrapper(stats))
+                }
+            }
+        }
+    }
+
+    /** Reads per-app stats, clearing today* fields in memory when the local date rolled over. */
+    private fun readStatsForWrite(prefs: Preferences, todayChanged: Boolean): Map<String, AppStat> {
+        val raw = parsePerAppStatsRaw(prefs)
+        return if (todayChanged) {
+            raw.mapValues { (_, s) -> s.copy(todayVerified = 0, todayReverted = 0) }
+        } else {
+            raw
         }
     }
 
@@ -252,8 +319,25 @@ class RecordsRepository(
         todayTriggers = prefs[KEY_TODAY_TRIGGERS] ?: 0,
         totalVerified = prefs[KEY_TOTAL_VERIFIED] ?: 0L,
         todayVerified = prefs[KEY_TODAY_VERIFIED] ?: 0,
-        todayDate = prefs[KEY_TODAY_DATE].orEmpty()
+        todayDate = prefs[KEY_TODAY_DATE].orEmpty(),
+        perAppStats = parsePerAppStats(prefs)
     )
+
+    /** Per-app stats as shown to the UI: today* fields are zeroed when the stored date is stale. */
+    private fun parsePerAppStats(prefs: Preferences): Map<String, AppStat> {
+        val raw = parsePerAppStatsRaw(prefs)
+        if (raw.isEmpty()) return emptyMap()
+        val today = todayProvider()
+        if (prefs[KEY_TODAY_DATE].orEmpty() == today) return raw
+        return raw.mapValues { (_, s) -> s.copy(todayVerified = 0, todayReverted = 0) }
+    }
+
+    private fun parsePerAppStatsRaw(prefs: Preferences): Map<String, AppStat> {
+        val raw = prefs[KEY_PER_APP_STATS].orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching { json.decodeFromString<PerAppStatsWrapper>(raw).stats }
+            .getOrDefault(emptyMap())
+    }
 
     private fun parseRecords(prefs: Preferences): List<SkipRecord> {
         val raw = prefs[KEY_RECORDS].orEmpty()
@@ -279,5 +363,6 @@ class RecordsRepository(
         private val KEY_TOTAL_VERIFIED = longPreferencesKey("total_verified")
         private val KEY_TODAY_VERIFIED = intPreferencesKey("today_verified")
         private val KEY_TODAY_DATE = stringPreferencesKey("today_date")
+        private val KEY_PER_APP_STATS = stringPreferencesKey("per_app_stats_json")
     }
 }

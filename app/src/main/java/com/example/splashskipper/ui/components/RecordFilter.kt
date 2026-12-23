@@ -9,6 +9,7 @@ import com.example.splashskipper.data.SkipRecord
  *  - 已跳过 (VERIFIED): CLICK_VERIFIED_GONE
  *  - 仅识别 (PREVIEW_ONLY): MATCH_ONLY
  *  - 已点击 (DISPATCHED): CLICK_DISPATCHED (click dispatched but not confirmed gone)
+ *  - 误触回弹 (REVERTED): JUMP_REVERTED (accidental-jump guard returned via BACK)
  *  - 未成功 (UNSUCCESSFUL): CLICK_FAILED, SAFE_ABORT, NO_MATCH
  */
 enum class RecordFilter(val label: String) {
@@ -16,6 +17,7 @@ enum class RecordFilter(val label: String) {
     VERIFIED("已跳过"),
     PREVIEW_ONLY("仅识别"),
     DISPATCHED("已点击"),
+    REVERTED("误触回弹"),
     UNSUCCESSFUL("未成功");
 
     fun matches(record: SkipRecord): Boolean = when (this) {
@@ -23,6 +25,7 @@ enum class RecordFilter(val label: String) {
         VERIFIED -> record.result == RecordResult.CLICK_VERIFIED_GONE
         PREVIEW_ONLY -> record.result == RecordResult.MATCH_ONLY
         DISPATCHED -> record.result == RecordResult.CLICK_DISPATCHED
+        REVERTED -> record.result == RecordResult.JUMP_REVERTED
         UNSUCCESSFUL -> record.result == RecordResult.CLICK_FAILED ||
             record.result == RecordResult.SAFE_ABORT ||
             record.result == RecordResult.NO_MATCH

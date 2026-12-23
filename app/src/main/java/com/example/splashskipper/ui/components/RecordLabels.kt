@@ -1,6 +1,7 @@
 package com.example.splashskipper.ui.components
 
 import com.example.splashskipper.data.ReasonCodes
+import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.SkipRecord
 
 /**
@@ -67,7 +68,12 @@ fun reasonCodeLabel(code: String?, region: String? = null): String? = when (code
 fun recordDetailLine(record: SkipRecord): String? {
     val parts = listOfNotNull(
         record.candidateType?.let { candidateTypeLabel(it) },
-        record.reasonCode?.let { reasonCodeLabel(it, record.region) }
+        record.reasonCode?.let { reasonCodeLabel(it, record.region) },
+        if (record.result == RecordResult.JUMP_REVERTED) {
+            record.targetPackage?.takeIf { it.isNotBlank() }?.let { "已退出跳转到：$it" }
+        } else {
+            null
+        }
     )
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -81,5 +87,6 @@ fun recordRawDetails(record: SkipRecord, appLabel: String): String = buildString
     appendLine("候选类型：${record.candidateType ?: "—"}")
     appendLine("原因代码：${record.reasonCode ?: "—"}")
     appendLine("所在区域：${record.region ?: "—"}")
+    appendLine("目标包名：${record.targetPackage ?: "—"}")
     append("记录 ID：${record.id}")
 }

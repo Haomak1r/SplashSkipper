@@ -42,7 +42,8 @@ class SkipToastPolicyTest {
             RecordResult.CLICK_DISPATCHED,
             RecordResult.NO_MATCH,
             RecordResult.SAFE_ABORT,
-            RecordResult.CLICK_FAILED
+            RecordResult.CLICK_FAILED,
+            RecordResult.JUMP_REVERTED
         )) {
             assertNull("$result must not toast", SkipToastPolicy.messageFor(result, null, "示例应用"))
             assertNull("$result must not toast", SkipToastPolicy.messageFor(result, ReasonCodes.PREVIEW_MODE, "示例应用"))

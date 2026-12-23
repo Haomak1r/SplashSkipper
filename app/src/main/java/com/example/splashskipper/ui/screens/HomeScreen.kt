@@ -1,6 +1,9 @@
 package com.example.splashskipper.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -30,13 +34,24 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.splashskipper.R
 import com.example.splashskipper.service.ServiceStatus
 import com.example.splashskipper.service.computeServiceStatus
 import com.example.splashskipper.ui.HomeStepAction
@@ -45,6 +60,7 @@ import com.example.splashskipper.ui.computeHomeNextStep
 import com.example.splashskipper.ui.engineSubstatus
 import com.example.splashskipper.ui.masterSwitchSubtitle
 import com.example.splashskipper.ui.components.AdaptiveStatRow
+import com.example.splashskipper.ui.components.FloatingMascot
 import com.example.splashskipper.ui.components.IconBadge
 import com.example.splashskipper.ui.components.InfoBanner
 import com.example.splashskipper.ui.components.PrimaryButton
@@ -123,11 +139,76 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp)
         ) {
             ScreenHeader(
-                title = "开屏跳过助手",
-                subtitle = "只处理你勾选应用的官方开屏“跳过”按钮",
+                title = "清屏",
+                subtitle = "开屏广告自动跳过，少一点打扰",
                 modifier = Modifier.padding(top = 14.dp)
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+
+            // ---- Hero banner: mascot illustration + today counter + short service status ----
+            val bannerStatus = when (status) {
+                ServiceStatus.RUNNING -> "无障碍服务运行中"
+                ServiceStatus.CONFIRMING -> "正在确认服务状态…"
+                ServiceStatus.AUTHORIZED_NOT_RUNNING -> "已授权但未运行"
+                ServiceStatus.NOT_AUTHORIZED ->
+                    if (!uiState.settings.consentAccepted) "尚未同意用途说明" else "无障碍服务未开启"
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .testTag("home_banner")
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.img_hero_banner),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color(0x14000000),
+                                0.45f to Color(0x33000000),
+                                1f to Color(0xD9001026)
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = Color(0xFFE3ECFF), fontSize = 13.sp)) {
+                                append("今日已跳过 ")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    color = Color.White,
+                                    fontSize = 30.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            ) {
+                                append(todayVerified.toString())
+                            }
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = bannerStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD6E4FF)
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
 
             // ---- Status + single next-step guidance (C1 / C5 / F1 / F4) ----
             SectionCard(
@@ -166,17 +247,26 @@ fun HomeScreen(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    text = nextStep.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = scheme.onSurface
-                )
-                Text(
-                    text = nextStep.detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = nextStep.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurface
+                        )
+                        Text(
+                            text = nextStep.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FloatingMascot(
+                        size = 78.dp,
+                        modifier = Modifier.testTag("home_next_mascot")
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 PrimaryButton(
                     text = nextStep.buttonText,

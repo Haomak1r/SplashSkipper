@@ -1,5 +1,6 @@
 package com.example.splashskipper.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -47,10 +48,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.splashskipper.R
 import com.example.splashskipper.data.DISCLOSURE_VERSION
 import com.example.splashskipper.service.ServiceStatus
 import kotlinx.coroutines.CancellationException
@@ -76,116 +81,105 @@ fun WelcomeScreen(
     onStart: () -> Unit,
     onSkip: () -> Unit
 ) {
-    ScreenBackground {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(R.drawable.img_hero),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        // Soft light-blue scrim from the top so the brand copy stays readable over the sky.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp)
-        ) {
-            Spacer(Modifier.height(30.dp))
-            Box(
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xE6E8F4FF),
+                        0.32f to Color(0x66E8F4FF),
+                        0.52f to Color.Transparent
+                    )
+                )
+        )
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF3157D5), Color(0xFF0E878B)))),
-                contentAlignment = Alignment.Center
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(42.dp)
-                )
-            }
-            Spacer(Modifier.height(22.dp))
-            Text(
-                text = "开屏跳过助手",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "只帮你点一下官方“跳过”按钮的本地小工具。",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(20.dp))
-            InfoBanner(
-                icon = Icons.Default.Lock,
-                title = "全程本机处理 · 不申请联网权限",
-                text = "不保存、不上传屏幕原文和截图，不截屏；只处理你手动勾选的应用。"
-            )
-            Spacer(Modifier.height(18.dp))
-            FeatureCard(
-                icon = Icons.Default.Search,
-                title = "识别官方“跳过”按钮",
-                description = "在勾选应用进入前台后的启动窗口内分析界面，不拦截网络广告。"
-            )
-            Spacer(Modifier.height(10.dp))
-            FeatureCard(
-                icon = Icons.Default.CheckCircle,
-                title = "默认只识别、不点击",
-                description = "先用“预览”核对记录，确认可靠后再为单个应用开启自动点击。"
-            )
-            Spacer(Modifier.height(10.dp))
-            FeatureCard(
-                icon = Icons.Default.Lock,
-                title = "每次启动最多点击一次",
-                description = "危险操作与敏感页面安全中止，失败不重试，不绕过倒计时或登录付费。"
-            )
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = "不保证支持所有应用与版本；无法确认时不会点击。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(22.dp))
-            PrimaryButton(
-                text = "开始设置",
-                onClick = onStart,
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.AutoMirrored.Filled.ArrowForward
-            )
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton(
-                text = "暂不开启，先看看",
-                onClick = onSkip,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "点击“开始设置”后会先阅读独立的无障碍用途说明；在你主动同意前不会进行任何识别。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 24.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun FeatureCard(
-    icon: ImageVector,
-    title: String,
-    description: String
-) {
-    SectionCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(icon = icon, tint = MaterialTheme.colorScheme.primary, size = 42.dp)
-            Spacer(Modifier.width(13.dp))
-            Column(modifier = Modifier.weight(1f)) {
+                Spacer(Modifier.height(26.dp))
                 Text(
-                    text = title,
+                    text = "清屏",
+                    style = MaterialTheme.typography.headlineLarge.copy(fontSize = 44.sp, lineHeight = 50.sp),
+                    color = Color(0xFF0B2A5B),
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "开屏广告自动跳过，少一点打扰",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = Color(0xFF123C7A)
                 )
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp)
+                    text = "本地运行 · 无需联网 · 只点官方「跳过」按钮",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFF1E4C8F)
+                )
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    color = Color(0xCCFFFFFF),
+                    shape = RoundedCornerShape(18.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = Color(0xFF3157D5),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            text = "不保存、不上传屏幕原文和截图；只处理你手动勾选的应用。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF16305E)
+                        )
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to Color(0xD9F5F7FB)
+                        )
+                    )
+                    .padding(horizontal = 22.dp, vertical = 14.dp)
+            ) {
+                PrimaryButton(
+                    text = "开始设置",
+                    onClick = onStart,
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = Icons.AutoMirrored.Filled.ArrowForward
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = "暂不开启，先看看",
+                    onClick = onSkip,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "点击“开始设置”后会先阅读独立的无障碍用途说明；在你主动同意前不会进行任何识别。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF26406B)
                 )
             }
         }
@@ -462,7 +456,7 @@ fun ServiceSetupScreen(
             SectionCard(title = "开启步骤") {
                 listOf(
                     "点击上方按钮进入系统无障碍设置。",
-                    "在“已下载的应用 / 已安装的服务”中找到“开屏跳过助手”。",
+                    "在“已下载的应用 / 已安装的服务”中找到“清屏”。",
                     "点击进入详情并打开开关，按系统提示确认。",
                     "返回本应用，本页状态应显示“正在运行”。",
                     "下一步选择要处理的应用，并先用“仅识别（预览）”验证。"

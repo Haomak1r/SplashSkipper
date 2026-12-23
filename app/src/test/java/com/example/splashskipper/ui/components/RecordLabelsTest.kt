@@ -123,6 +123,20 @@ class RecordLabelsTest {
         assertEquals("发现疑似跳过按钮，但尺寸过大", reasonCodeLabel(ReasonCodes.NEAR_MISS_TOO_LARGE))
         assertEquals("发现疑似跳过按钮，但尺寸过小", reasonCodeLabel(ReasonCodes.NEAR_MISS_TOO_SMALL))
         assertEquals("发现疑似跳过按钮，但周围包含需谨慎的内容", reasonCodeLabel(ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT))
+
+        // Round 8 D: JUMP_REVERTED shows its Chinese label and the landing package in details.
+        val reverted = outside.copy(
+            candidateType = null,
+            reasonCode = null,
+            region = null,
+            result = RecordResult.JUMP_REVERTED,
+            targetPackage = "com.android.vending"
+        )
+        assertEquals("已退出误触跳转", reverted.result.label)
+        assertEquals("已退出跳转到：com.android.vending", recordDetailLine(reverted))
+        val revertedRaw = recordRawDetails(reverted, "示例")
+        assertTrue(revertedRaw.contains("JUMP_REVERTED"))
+        assertTrue(revertedRaw.contains("目标包名：com.android.vending"))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.example.splashskipper.service
 
+import android.accessibilityservice.AccessibilityService
 import com.example.splashskipper.data.AppListRepository
 import com.example.splashskipper.engine.ScreenInfo
 
@@ -39,6 +40,12 @@ internal interface CoordinatorGateway {
 
     /** Resolves the display label of a whitelisted app for user-facing feedback; null on failure. */
     fun resolveAppLabel(packageName: String): String?
+
+    /**
+     * Performs the single system BACK global action used by the optional accidental-jump guard.
+     * Returns true only when the accessibility service accepted the action.
+     */
+    fun performGlobalBack(): Boolean
 }
 
 internal class AndroidCoordinatorGateway(
@@ -75,4 +82,8 @@ internal class AndroidCoordinatorGateway(
         val appInfo = pm.getApplicationInfo(packageName, 0)
         pm.getApplicationLabel(appInfo).toString().trim().take(64)
     }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+    override fun performGlobalBack(): Boolean = runCatching {
+        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    }.getOrDefault(false)
 }

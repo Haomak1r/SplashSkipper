@@ -3,10 +3,21 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-        No <uses-permission> entries on purpose:
-        the MVP does not request INTERNET, QUERY_ALL_PACKAGES, overlay, usage stats,
-        notifications, storage or any other sensitive permission.
+        No network permission on purpose: 清屏 never requests INTERNET, QUERY_ALL_PACKAGES,
+        overlay, usage stats or storage. The only requested permissions are the optional
+        keep-alive / boot / stats-related ones below:
+          - RECEIVE_BOOT_COMPLETED: restore the optional keep-alive notification after boot;
+          - FOREGROUND_SERVICE + FOREGROUND_SERVICE_SPECIAL_USE: low-priority keep-alive FGS;
+          - POST_NOTIFICATIONS: optional runtime permission for the keep-alive notification and
+            the "清屏未运行，点此重新开启" boot notice; refusing it keeps everything else working;
+          - REQUEST_IGNORE_BATTERY_OPTIMIZATIONS: lets the user open the system "ignore battery
+            optimizations" dialog for this app from the settings checklist.
     -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!--
         Only two narrow package-visibility queries are declared: launchable apps (MAIN/LAUNCHER)
@@ -67,13 +78,36 @@
         <service
             android:name=".service.SkipTileService"
             android:exported="true"
-            android:label="开屏跳过助手"
+            android:label="@string/app_name"
             android:icon="@drawable/ic_tile_skip"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!--
+            Optional low-priority foreground keep-alive service (specialUse FGS type, Android 14+).
+            It only shows "清屏运行中 · 今日已拦截 N 次" and never accesses other apps.
+        -->
+        <service
+            android:name=".service.KeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep the accessibility ad-skip service bound after boot and after task removal" />
+        </service>
+
+        <!-- Restores the optional keep-alive service after boot (system re-binds accessibility). -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

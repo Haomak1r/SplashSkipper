@@ -14,7 +14,8 @@ class RecordFactory(
         ruleId: String? = null,
         candidateType: String? = null,
         reasonCode: String? = null,
-        region: String? = null
+        region: String? = null,
+        targetPackage: String? = null
     ): SkipRecord = SkipRecord(
         id = idProvider(),
         timestampMs = wallClock(),
@@ -23,6 +24,7 @@ class RecordFactory(
         ruleId = ruleId,
         candidateType = candidateType,
         reasonCode = reasonCode,
-        region = region
+        region = region,
+        targetPackage = targetPackage
     )
 }

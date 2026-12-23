@@ -23,7 +23,8 @@ object SkipToastPolicy {
         RecordResult.CLICK_DISPATCHED,
         RecordResult.NO_MATCH,
         RecordResult.SAFE_ABORT,
-        RecordResult.CLICK_FAILED -> null
+        RecordResult.CLICK_FAILED,
+        RecordResult.JUMP_REVERTED -> null
     }
 
     fun messageFor(record: SkipRecord, appName: String): String? =

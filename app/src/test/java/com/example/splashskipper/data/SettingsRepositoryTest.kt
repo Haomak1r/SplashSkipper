@@ -48,12 +48,13 @@ class SettingsRepositoryTest {
 
     @Test
     fun consentEffectiveOnlyForCurrentDisclosureVersion() {
-        assertEquals(2, DISCLOSURE_VERSION)
-        assertFalse(isConsentEffective(storedAccepted = false, storedVersion = 2))
+        assertEquals(3, DISCLOSURE_VERSION)
+        assertFalse(isConsentEffective(storedAccepted = false, storedVersion = 3))
         assertFalse(isConsentEffective(storedAccepted = true, storedVersion = 0))
         assertFalse(isConsentEffective(storedAccepted = true, storedVersion = 1))
-        assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 2))
+        assertFalse(isConsentEffective(storedAccepted = true, storedVersion = 2))
         assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 3))
+        assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 4))
     }
 
     @Test
@@ -62,6 +63,10 @@ class SettingsRepositoryTest {
         assertTrue(readInfo.contains("默认桌面"))
         assertTrue(readInfo.contains("不会读取桌面"))
         assertTrue(readInfo.contains("不会读取桌面的任何界面内容"))
+        // Round 8 D (disclosure version 3): accidental-jump guard reads only the foreground package.
+        assertTrue(readInfo.contains("开启「误触保护」时，开屏期间会读取当前前台应用的包名（仅包名，不读取内容）"))
+        val guardInfo = DISCLOSURE_SECTIONS.first { it.heading == "如何避免误点" }.body
+        assertTrue(guardInfo.contains("误触保护"))
     }
 
     @Test
@@ -347,6 +352,46 @@ class SettingsRepositoryTest {
         assertEquals(CustomTextUpdateResult.Updated(listOf("免广告", "VIP", "x2", "x3")), repo.removeAppCustomText(pkg, "x1"))
         assertEquals(listOf("免广告", "VIP", "x2", "x3"), repo.state.value.configOf(pkg).customTexts)
         assertEquals(CustomTextUpdateResult.Updated(listOf("免广告", "VIP", "x2", "x3", "新文案")), repo.addAppCustomText(pkg, "新文案"))
+    }
+
+    // ---------------------------------------------------------------- Round 8 C/D settings
+
+    @Test
+    fun keepAliveAndAccidentalJumpSettingsDefaultsAndPersistence() = runBlocking {
+        val store = FakeDataStore()
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+        assertTrue(repo.state.value.keepAliveNotificationEnabled)
+        assertFalse(repo.state.value.accidentalJumpGuardEnabled)
+
+        assertTrue(repo.setKeepAliveNotificationEnabled(false))
+        assertTrue(repo.setAccidentalJumpGuardEnabled(true))
+        val updated = withTimeout(10_000L) {
+            repo.state.first { !it.keepAliveNotificationEnabled && it.accidentalJumpGuardEnabled }
+        }
+        assertFalse(updated.keepAliveNotificationEnabled)
+        assertTrue(updated.accidentalJumpGuardEnabled)
+
+        // A fresh repository reading the same DataStore sees the persisted values.
+        val reloaded = SettingsRepository(store, scope)
+        withTimeout(10_000L) { reloaded.loaded.first { it } }
+        assertFalse(reloaded.state.value.keepAliveNotificationEnabled)
+        assertTrue(reloaded.state.value.accidentalJumpGuardEnabled)
+
+        // Write failure keeps previous state and returns false.
+        store.failWrites = true
+        assertFalse(repo.setKeepAliveNotificationEnabled(true))
+        assertFalse(repo.setAccidentalJumpGuardEnabled(false))
+        assertFalse(repo.state.value.keepAliveNotificationEnabled)
+        assertTrue(repo.state.value.accidentalJumpGuardEnabled)
+        store.failWrites = false
+        assertTrue(repo.setKeepAliveNotificationEnabled(true))
+        assertTrue(repo.setAccidentalJumpGuardEnabled(false))
+        val restored = withTimeout(10_000L) {
+            repo.state.first { it.keepAliveNotificationEnabled && !it.accidentalJumpGuardEnabled }
+        }
+        assertTrue(restored.keepAliveNotificationEnabled)
+        assertFalse(restored.accidentalJumpGuardEnabled)
     }
 
     // ---------------------------------------------------------------- C per-app weak text switch

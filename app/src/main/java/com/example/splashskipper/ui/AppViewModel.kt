@@ -57,6 +57,10 @@ data class UiState(
     val installedPackages: Set<String> = emptySet(),
     val unsupportedPackages: Set<String> = emptySet(),
     val filterApplyFailed: Boolean = false,
+    /** True when the user granted "ignore battery optimizations" for this app. */
+    val batteryOptimizationIgnored: Boolean = false,
+    /** POST_NOTIFICATIONS / system notification switch state (optional, Android 13+). */
+    val notificationsGranted: Boolean = true,
     /** consentAccepted && accessibilityEnabled && serviceConnected && masterEnabled && selected > 0 */
     val engineReady: Boolean = false,
     /** True during the short neutral "正在确认服务状态…" window after returning to the app. */
@@ -135,12 +139,20 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     private val rules = container.ruleRepository.loaded
 
+    private val batteryOptimizationIgnored = MutableStateFlow(false)
+    private val notificationsGranted = MutableStateFlow(true)
+    private val systemPermissionsFlow = combine(
+        batteryOptimizationIgnored,
+        notificationsGranted
+    ) { batteryIgnored, notifications -> batteryIgnored to notifications }
+
     val uiState: StateFlow<UiState> = combine(
         coreFlow,
         _appList,
         ServiceRuntime.unsupportedPackages,
-        ServiceRuntime.filterApplyFailed
-    ) { core, appList, unsupported, filterApplyFailed ->
+        ServiceRuntime.filterApplyFailed,
+        systemPermissionsFlow
+    ) { core, appList, unsupported, filterApplyFailed, permissions ->
         val installedPackages = appList.apps.mapTo(HashSet()) { it.packageName }
         val settings = core.settings
         val selectedInstalled = settings.apps.count { (pkg, cfg) -> cfg.selected && pkg in installedPackages }
@@ -158,6 +170,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             installedPackages = installedPackages,
             unsupportedPackages = unsupported,
             filterApplyFailed = filterApplyFailed,
+            batteryOptimizationIgnored = permissions.first,
+            notificationsGranted = permissions.second,
             engineReady = settings.consentAccepted && conn.accessibilityEnabled && conn.connected &&
                 settings.masterEnabled && selectedInstalled > 0,
             serviceConfirming = conn.confirming,
@@ -296,6 +310,23 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setSkipToastEnabled(enabled: Boolean) {
         launchWrite { container.settingsRepository.setSkipToastEnabled(enabled) }
+    }
+
+    fun setKeepAliveNotificationEnabled(enabled: Boolean) {
+        launchWrite { container.settingsRepository.setKeepAliveNotificationEnabled(enabled) }
+    }
+
+    fun setAccidentalJumpGuardEnabled(enabled: Boolean) {
+        launchWrite { container.settingsRepository.setAccidentalJumpGuardEnabled(enabled) }
+    }
+
+    /** Refreshes battery-optimization and notification permission status shown in Settings. */
+    fun refreshSystemPermissions(context: Context) {
+        val appContext = context.applicationContext
+        batteryOptimizationIgnored.value =
+            SystemSettingsNavigator.isIgnoringBatteryOptimizations(appContext)
+        notificationsGranted.value =
+            SystemSettingsNavigator.areNotificationsGranted(appContext)
     }
 
     fun setAppSelected(packageName: String, selected: Boolean) {

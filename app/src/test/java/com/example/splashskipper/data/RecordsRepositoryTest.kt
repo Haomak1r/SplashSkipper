@@ -316,6 +316,124 @@ class RecordsRepositoryTest {
         assertEquals(11L, after.totalVerified)
     }
 
+    // ---------------------------------------------------------------- Round 8 B: per-app stats
+
+    @Test
+    fun perAppStatsTrackAddUpgradeRevertDateFlipAndClear() = runBlocking {
+        var currentDay = "2024-12-22"
+        val repo = RecordsRepository(newStore(), scope, clock = { wallTime }, todayProvider = { currentDay })
+        awaitState(repo) { it.records.isEmpty() }
+
+        // CLICK_DISPATCHED then upgraded to CLICK_VERIFIED_GONE -> per-app verified +1 once.
+        repo.addRecord(SkipRecord(id = 1L, timestampMs = wallTime, packageName = "com.example.a", result = RecordResult.CLICK_DISPATCHED))
+        repo.updateResult(1L, RecordResult.CLICK_VERIFIED_GONE)
+        val s1 = awaitState(repo) { it.records.firstOrNull()?.result == RecordResult.CLICK_VERIFIED_GONE }
+        val a1 = s1.perAppStats.getValue("com.example.a")
+        assertEquals(1, a1.todayVerified)
+        assertEquals(1L, a1.totalVerified)
+        assertEquals(0, a1.todayReverted)
+        assertEquals(0L, a1.totalReverted)
+
+        // Repeating the same upgrade and a direct CLICK_VERIFIED_GONE add for another package.
+        repo.updateResult(1L, RecordResult.CLICK_VERIFIED_GONE)
+        repo.addRecord(SkipRecord(id = 2L, timestampMs = wallTime + 1, packageName = "com.example.b", result = RecordResult.CLICK_VERIFIED_GONE))
+        val s2 = awaitState(repo) { it.records.size == 2 }
+        assertEquals(1L, s2.perAppStats.getValue("com.example.a").totalVerified)
+        assertEquals(1, s2.perAppStats.getValue("com.example.b").todayVerified)
+        assertEquals(1L, s2.perAppStats.getValue("com.example.b").totalVerified)
+        assertEquals(2L, s2.totalVerified)
+        assertEquals(2L, s2.totalTriggers)
+
+        // JUMP_REVERTED increments only todayReverted/totalReverted (not triggers or verified).
+        repo.addRecord(
+            SkipRecord(
+                id = 3L,
+                timestampMs = wallTime + 2,
+                packageName = "com.example.a",
+                result = RecordResult.JUMP_REVERTED,
+                targetPackage = "com.android.vending"
+            )
+        )
+        val s3 = awaitState(repo) { it.records.size == 3 }
+        val a3 = s3.perAppStats.getValue("com.example.a")
+        assertEquals(1, a3.todayReverted)
+        assertEquals(1L, a3.totalReverted)
+        assertEquals(1, a3.todayVerified)
+        assertEquals(1L, a3.totalVerified)
+        assertEquals(2L, s3.totalTriggers)
+        assertEquals(2L, s3.totalVerified)
+        assertEquals("com.android.vending", s3.records.first { it.id == 3L }.targetPackage)
+
+        // Date flip: the next write resets per-app today* while keeping cumulative totals.
+        currentDay = "2024-12-23"
+        repo.addRecord(SkipRecord(id = 4L, timestampMs = wallTime + 86_400_000L, packageName = "com.example.a", result = RecordResult.JUMP_REVERTED))
+        val s4 = awaitState(repo) { it.records.size == 4 }
+        val a4 = s4.perAppStats.getValue("com.example.a")
+        assertEquals(0, a4.todayVerified)
+        assertEquals(1L, a4.totalVerified)
+        assertEquals(1, a4.todayReverted)
+        assertEquals(2L, a4.totalReverted)
+        val b4 = s4.perAppStats.getValue("com.example.b")
+        assertEquals(0, b4.todayVerified)
+        assertEquals(1L, b4.totalVerified)
+
+        // clearAll wipes the per-app stats as well.
+        repo.clearAll()
+        val cleared = awaitState(repo) { it.records.isEmpty() && it.perAppStats.isEmpty() }
+        assertEquals(0L, cleared.totalVerified)
+        assertEquals(0L, cleared.totalTriggers)
+    }
+
+    @Test
+    fun perAppStatsSurviveEvictionAndRestartAndZeroStaleTodayOnRead() = runBlocking {
+        val repo = RecordsRepository(newStore(), scope, clock = { wallTime }, todayProvider = { today })
+        awaitState(repo) { it.records.isEmpty() }
+
+        val total = RecordsRepository.MAX_RECORDS + 5
+        for (i in 1..total) {
+            repo.addRecord(
+                SkipRecord(
+                    id = i.toLong(),
+                    timestampMs = wallTime + i,
+                    packageName = "com.example.app${i % 2}",
+                    result = RecordResult.CLICK_DISPATCHED
+                )
+            )
+        }
+        awaitState(repo) { it.records.size == RecordsRepository.MAX_RECORDS }
+        // id 6 is the oldest kept record (ids 1..5 were already evicted) and belongs to app0;
+        // upgrade it, then add 10 verified records for app0 so id 6 is evicted afterwards.
+        repo.updateResult(6L, RecordResult.CLICK_VERIFIED_GONE)
+        for (i in 1..10) {
+            repo.addRecord(
+                SkipRecord(
+                    id = 1000L + i,
+                    timestampMs = wallTime + 1000L + i,
+                    packageName = "com.example.app0",
+                    result = RecordResult.CLICK_VERIFIED_GONE
+                )
+            )
+        }
+        val after = awaitState(repo) {
+            it.totalVerified == 11L && it.records.size == RecordsRepository.MAX_RECORDS && it.records.none { r -> r.id == 6L }
+        }
+        val app0 = after.perAppStats.getValue("com.example.app0")
+        assertEquals(11L, app0.totalVerified)
+        assertEquals(11, app0.todayVerified)
+
+        // Fresh repository on the next day: today* read as 0, totals preserved.
+        val store = FakeDataStore()
+        val day1 = RecordsRepository(store, scope, clock = { wallTime }, todayProvider = { "2024-12-22" })
+        awaitState(day1) { it.records.isEmpty() }
+        day1.addRecord(SkipRecord(id = 1L, timestampMs = wallTime, packageName = "com.example.a", result = RecordResult.CLICK_VERIFIED_GONE))
+        awaitState(day1) { it.perAppStats.containsKey("com.example.a") }
+        val day2 = RecordsRepository(store, scope, clock = { wallTime }, todayProvider = { "2024-12-23" })
+        val stale = awaitState(day2) { it.perAppStats.isNotEmpty() }
+        val stat = stale.perAppStats.getValue("com.example.a")
+        assertEquals(0, stat.todayVerified)
+        assertEquals(1L, stat.totalVerified)
+    }
+
     @Test
     fun writeFailureIsReportedOncePerFailureStreakAndResetsAfterSuccess() = runBlocking {
         val store = FakeDataStore()

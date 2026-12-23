@@ -14,6 +14,7 @@ import com.example.splashskipper.data.ReasonCodes
 import com.example.splashskipper.di.AppContainer
 import com.example.splashskipper.diagnostics.SafeLog
 import com.example.splashskipper.engine.AbortReason
+import com.example.splashskipper.engine.AccidentalJumpPolicy
 import com.example.splashskipper.engine.ActionGate
 import com.example.splashskipper.engine.ActionGatePolicy
 import com.example.splashskipper.engine.ActiveSession
@@ -170,6 +171,7 @@ class SkipCoordinator internal constructor(
     private var whitelist: Set<String> = emptySet()
     private var appConfigs: Map<String, AppConfig> = emptyMap()
     private var skipToastEnabled: Boolean = true
+    private var accidentalJumpGuardEnabled: Boolean = false
     private var scanScheduled = false
     private var scanScheduledAtMs = 0L
     private var clickInFlight = false
@@ -263,6 +265,7 @@ class SkipCoordinator internal constructor(
         consentAccepted = settings.consentAccepted
         appConfigs = settings.apps
         skipToastEnabled = settings.skipToastEnabled
+        accidentalJumpGuardEnabled = settings.accidentalJumpGuardEnabled
 
         if (newEnabled != wasEnabled) {
             enabled = newEnabled
@@ -593,6 +596,25 @@ class SkipCoordinator internal constructor(
         val gesture = pendingGesture?.takeIf { it.sessionId == session.id }
         val scan = gateway.scanRoot()
         val rooted = scan as? GatewayScan.Rooted
+        // Optional experimental accidental-jump guard: during the launch window, if the root
+        // switched to a common ad landing page (browser / app store / shopping / short video),
+        // press BACK once and end the session with JUMP_REVERTED.
+        if (rooted != null &&
+            accidentalJumpGuardEnabled &&
+            rooted.rootPackageName != null &&
+            rooted.rootPackageName != session.packageName &&
+            AccidentalJumpPolicy.isWithinWindow(session.startedAtMs, now, session.timing.launchWindowMs) &&
+            AccidentalJumpPolicy.isCandidate(
+                rootPackage = rooted.rootPackageName,
+                targetPackage = session.packageName,
+                ownPackage = gateway.servicePackageName,
+                defaultLauncherPackage = launcherPackage
+            )
+        ) {
+            (rooted.extraction as? ExtractionResult.Success)?.nodeRefs?.clear()
+            handleAccidentalJump(session, rooted.rootPackageName, now)
+            return
+        }
         if (rooted == null || rooted.rootPackageName != session.packageName) {
             if (gesture != null) {
                 finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
@@ -1133,6 +1155,46 @@ class SkipCoordinator internal constructor(
         runCatching { feedbackNotifier.showToast(message) }
     }
 
+    /**
+     * Performs the single system BACK action for an accidental jump to [landingPackage]. Counts
+     * toward the per-session action budget (at most once per session) and writes exactly one
+     * record: JUMP_REVERTED on success (increments the source app's reverted counters), or
+     * CLICK_FAILED when the system rejected the BACK action.
+     */
+    private fun handleAccidentalJump(session: ActiveSession, landingPackage: String, now: Long) {
+        if (pendingGesture?.sessionId == session.id) pendingGesture = null
+        if (!tracker.markJumpRevertAttempted(session.id, now)) {
+            val ended = tracker.endSession(session.id, EndReason.TRANSIENT_FAILURE, now)
+            clearSessionStateIfNoNewerSession(ended)
+            return
+        }
+        cancelScan()
+        engineHandler.removeMessages(MSG_TIMEOUT)
+        pendingNearMiss = null
+        lastObservation = null
+        val performed = runCatching { gateway.performGlobalBack() }.getOrDefault(false)
+        if (outcomeWritten.add(session.id)) {
+            pruneOutcomeIds()
+            if (performed) {
+                writeRecord(
+                    packageName = session.packageName,
+                    result = RecordResult.JUMP_REVERTED,
+                    targetPackage = landingPackage
+                )
+            } else {
+                writeRecord(
+                    packageName = session.packageName,
+                    result = RecordResult.CLICK_FAILED,
+                    reasonCode = ReasonCodes.CLICK_FAILED,
+                    targetPackage = landingPackage
+                )
+            }
+        }
+        SafeLog.d("SkipCoordinator", if (performed) "accidental jump reverted" else "accidental jump back failed")
+        val ended = tracker.endSession(session.id, EndReason.CLICK_ATTEMPTED, now)
+        clearSessionStateIfNoNewerSession(ended)
+    }
+
     private fun abortSession(session: ActiveSession, code: String, now: Long) {
         pendingNearMiss = null
         if (outcomeWritten.add(session.id)) {
@@ -1153,7 +1215,8 @@ class SkipCoordinator internal constructor(
         ruleId: String? = null,
         candidateType: String? = null,
         reasonCode: String? = null,
-        region: String? = null
+        region: String? = null,
+        targetPackage: String? = null
     ): Long {
         val record = recordFactory.create(
             packageName = packageName,
@@ -1161,7 +1224,8 @@ class SkipCoordinator internal constructor(
             ruleId = ruleId,
             candidateType = candidateType,
             reasonCode = reasonCode,
-            region = region
+            region = region,
+            targetPackage = targetPackage
         )
         container.recordsRepository.enqueueAdd(record)
         return record.id

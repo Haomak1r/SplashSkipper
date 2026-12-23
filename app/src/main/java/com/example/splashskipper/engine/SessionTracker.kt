@@ -87,7 +87,9 @@ data class ActiveSession(
     /** Scan count at the moment fallback was allowed; a fresh scan must happen before the gesture. */
     var gestureFallbackBaselineScans: Int = -1,
     /** True once the single gesture downgrade was attempted; no further actions are possible. */
-    var gestureAttempted: Boolean = false
+    var gestureAttempted: Boolean = false,
+    /** True once the optional accidental-jump guard pressed BACK for this session (max once). */
+    var jumpRevertAttempted: Boolean = false
 )
 
 sealed interface TrackerEvent {
@@ -364,6 +366,26 @@ class SessionTracker(
         if (active.scans <= active.gestureFallbackBaselineScans) return false
         active.gestureAttempted = true
         active.actionAttempts = 2
+        return true
+    }
+
+    /**
+     * Marks the single accidental-jump BACK action for this session. At most once per session and
+     * counted toward the hard per-session action budget (max 2 actions in total). Returns false
+     * when disabled, expired, already used or the action budget is exhausted.
+     */
+    fun markJumpRevertAttempted(sessionId: Long, now: Long): Boolean {
+        if (!enabled) return false
+        val active = session ?: return false
+        if (active.id != sessionId) return false
+        if (now >= active.deadlineAtMs) {
+            endActiveLocked(active, EndReason.TIMEOUT, now)
+            return false
+        }
+        if (active.jumpRevertAttempted) return false
+        if (active.actionAttempts >= ClickAttemptPlanner.MAX_ACTIONS_PER_SESSION) return false
+        active.jumpRevertAttempted = true
+        active.actionAttempts += 1
         return true
     }
 

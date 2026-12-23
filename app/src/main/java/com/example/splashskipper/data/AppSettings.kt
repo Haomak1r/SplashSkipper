@@ -26,8 +26,10 @@ import kotlinx.serialization.json.Json
 /**
  * Version of the in-app accessibility disclosure text. Bump when the text changes.
  * Version 2 adds the default-launcher window-switch leave signal note.
+ * Version 3 adds the per-app interception statistics note and the optional accidental-jump guard
+ * note (foreground package name only, no content).
  */
-const val DISCLOSURE_VERSION = 2
+const val DISCLOSURE_VERSION = 3
 
 /**
  * A stored consent is only effective when it was given for the current disclosure version.
@@ -71,6 +73,10 @@ data class AppSettings(
     val masterEnabled: Boolean = false,
     /** System Toast feedback for successful skip / preview recognition (default on). */
     val skipToastEnabled: Boolean = true,
+    /** Low-priority foreground keep-alive notification (default on; optional). */
+    val keepAliveNotificationEnabled: Boolean = true,
+    /** Experimental accidental-jump guard during the launch window (default off). */
+    val accidentalJumpGuardEnabled: Boolean = false,
     val apps: Map<String, AppConfig> = emptyMap(),
     val ruleVersion: String = ""
 ) {
@@ -151,6 +157,8 @@ class SettingsRepository(
             serviceSetupAcknowledged = prefs[KEY_SERVICE_SETUP_ACK] ?: false,
             masterEnabled = prefs[KEY_MASTER_ENABLED] ?: false,
             skipToastEnabled = prefs[KEY_SKIP_TOAST_ENABLED] ?: true,
+            keepAliveNotificationEnabled = prefs[KEY_KEEP_ALIVE_NOTIFICATION_ENABLED] ?: true,
+            accidentalJumpGuardEnabled = prefs[KEY_ACCIDENTAL_JUMP_GUARD_ENABLED] ?: false,
             apps = parseApps(prefs),
             ruleVersion = prefs[KEY_RULE_VERSION].orEmpty()
         )
@@ -186,6 +194,14 @@ class SettingsRepository(
 
     suspend fun setSkipToastEnabled(enabled: Boolean): Boolean = safeEdit { prefs ->
         prefs[KEY_SKIP_TOAST_ENABLED] = enabled
+    }
+
+    suspend fun setKeepAliveNotificationEnabled(enabled: Boolean): Boolean = safeEdit { prefs ->
+        prefs[KEY_KEEP_ALIVE_NOTIFICATION_ENABLED] = enabled
+    }
+
+    suspend fun setAccidentalJumpGuardEnabled(enabled: Boolean): Boolean = safeEdit { prefs ->
+        prefs[KEY_ACCIDENTAL_JUMP_GUARD_ENABLED] = enabled
     }
 
     suspend fun setAppSelected(packageName: String, selected: Boolean): Boolean = safeEdit { prefs ->
@@ -372,6 +388,8 @@ class SettingsRepository(
         val KEY_SERVICE_SETUP_ACK = booleanPreferencesKey("service_setup_acknowledged")
         val KEY_MASTER_ENABLED = booleanPreferencesKey("master_enabled")
         val KEY_SKIP_TOAST_ENABLED = booleanPreferencesKey("skip_toast_enabled")
+        val KEY_KEEP_ALIVE_NOTIFICATION_ENABLED = booleanPreferencesKey("keep_alive_notification_enabled")
+        val KEY_ACCIDENTAL_JUMP_GUARD_ENABLED = booleanPreferencesKey("accidental_jump_guard_enabled")
         val KEY_APP_CONFIGS = stringPreferencesKey("app_configs")
         val KEY_RULE_VERSION = stringPreferencesKey("rule_version")
     }
