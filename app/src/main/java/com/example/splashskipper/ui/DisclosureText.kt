@@ -3,6 +3,14 @@ package com.example.splashskipper.ui
 data class DisclosureSection(val heading: String, val body: String)
 
 /**
+ * Consent-version policy note shown on the disclosure page and in the setup wizard consent step.
+ * Completed first-run setups continue consenting across disclosure-version bumps; the stored
+ * version is refreshed silently, and material changes are announced in release notes.
+ */
+const val CONSENT_VERSION_NOTE =
+    "完成首次设置向导后，若后续披露版本更新，将视为继续同意并在本机静默更新同意版本；涉及数据收集或使用方式的重大变更仍会通过应用更新说明告知。你可以随时在“设置”中重新查看本文或撤回同意。"
+
+/**
  * In-app accessibility disclosure. Rendered on its own full screen before any consent is recorded.
  * Not hidden inside the privacy policy or behind a settings menu.
  */

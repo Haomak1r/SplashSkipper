@@ -96,6 +96,7 @@ fun SettingsScreen(
     onToggleAccidentalJumpGuard: (Boolean) -> Unit = {},
     onOpenBatteryOptimizationSettings: () -> Unit = {},
     onOpenAutoStartSettings: () -> Unit = {},
+    onRerunSetupWizard: () -> Unit = {},
     onOpenDebugFixture: (() -> Unit)? = null,
     pendingImport: SettingsBackupData? = null,
     onExportSettings: (Uri) -> Unit = {},
@@ -714,6 +715,18 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton(
+                    text = "重新运行设置向导",
+                    onClick = onRerunSetupWizard,
+                    modifier = Modifier.fillMaxWidth().testTag("rerun_setup_wizard")
+                )
+                Text(
+                    text = "重新走一遍首次设置流程；会保留现有应用选择、模式和其他设置，不会清空白名单。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
             }
             Spacer(Modifier.height(4.dp))
         }

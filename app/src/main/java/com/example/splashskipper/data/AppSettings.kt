@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,11 +33,17 @@ import kotlinx.serialization.json.Json
 const val DISCLOSURE_VERSION = 3
 
 /**
- * A stored consent is only effective when it was given for the current disclosure version.
- * Older consents require re-consent; whitelist and records are preserved.
+ * A stored consent is effective when it was given for the current disclosure version, OR when
+ * the user already completed the first-run setup wizard: completed setups keep their consent
+ * across disclosure-version bumps (the stored version is silently refreshed in the background;
+ * major changes are communicated via release notes). Only users who never completed the wizard
+ * with an outdated version are asked to re-consent.
  */
-fun isConsentEffective(storedAccepted: Boolean, storedVersion: Int): Boolean =
-    storedAccepted && storedVersion >= DISCLOSURE_VERSION
+fun isConsentEffective(
+    storedAccepted: Boolean,
+    storedVersion: Int,
+    setupCompleted: Boolean = false
+): Boolean = storedAccepted && (storedVersion >= DISCLOSURE_VERSION || setupCompleted)
 
 @Serializable
 data class AppConfig(
@@ -70,6 +77,8 @@ data class AppSettings(
     val consentAcceptedAtMs: Long = 0L,
     val onboardingDismissed: Boolean = false,
     val serviceSetupAcknowledged: Boolean = false,
+    /** True once the first-run setup wizard has been completed (persisted; legacy users migrate to true). */
+    val setupCompleted: Boolean = false,
     val masterEnabled: Boolean = false,
     /** System Toast feedback for successful skip / preview recognition (default on). */
     val skipToastEnabled: Boolean = true,
@@ -80,9 +89,12 @@ data class AppSettings(
     val apps: Map<String, AppConfig> = emptyMap(),
     val ruleVersion: String = ""
 ) {
-    /** Non-empty when a consent exists but was given for an older disclosure version. */
+    /**
+     * Non-empty when a consent exists but was given for an older disclosure version AND the user
+     * never completed the setup wizard. Users who completed setup continue consenting silently.
+     */
     val consentOutdated: Boolean
-        get() = consentVersion in 1 until DISCLOSURE_VERSION
+        get() = consentVersion in 1 until DISCLOSURE_VERSION && !setupCompleted
 
     val whitelist: Set<String> get() = apps.filterValues { it.selected }.keys
 
@@ -114,12 +126,58 @@ class SettingsRepository(
 
     init {
         scope.launch(Dispatchers.IO) {
+            migrateSetupStateIfNeeded()
             dataStore.data
                 .catch { emit(emptyPreferences()) }
                 .collect { prefs ->
                     _state.value = parse(prefs)
                     _loaded.value = true
                 }
+        }
+    }
+
+    /**
+     * One-time upgrade compatibility (v0.4.1): when the setup_completed key does not exist yet,
+     * legacy users who already accepted consent are marked as setup-completed so they never see
+     * the first-run wizard. Completed-setup users with an older consent version are treated as
+     * continuing to consent, so their stored consent version is silently refreshed to the current
+     * disclosure version in the background.
+     */
+    private suspend fun migrateSetupStateIfNeeded() {
+        val snapshot = try {
+            dataStore.data.first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        val hasSetupKey = snapshot.contains(KEY_SETUP_COMPLETED)
+        val storedAccepted = snapshot[KEY_CONSENT_ACCEPTED] ?: false
+        val storedVersion = snapshot[KEY_CONSENT_VERSION] ?: 0
+        val effectiveSetup = if (hasSetupKey) {
+            snapshot[KEY_SETUP_COMPLETED] ?: false
+        } else {
+            storedAccepted
+        }
+        val needsSetupWrite = !hasSetupKey
+        val needsConsentSync = effectiveSetup && storedAccepted && storedVersion < DISCLOSURE_VERSION
+        if (!needsSetupWrite && !needsConsentSync) return
+        try {
+            val updated = dataStore.edit { prefs ->
+                if (!prefs.contains(KEY_SETUP_COMPLETED)) {
+                    prefs[KEY_SETUP_COMPLETED] = prefs[KEY_CONSENT_ACCEPTED] ?: false
+                }
+                val setup = prefs[KEY_SETUP_COMPLETED] ?: false
+                val accepted = prefs[KEY_CONSENT_ACCEPTED] ?: false
+                if (setup && accepted && (prefs[KEY_CONSENT_VERSION] ?: 0) < DISCLOSURE_VERSION) {
+                    prefs[KEY_CONSENT_VERSION] = DISCLOSURE_VERSION
+                }
+            }
+            _state.value = parse(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Never crash on storage errors; the normal collector will still emit stored state.
         }
     }
 
@@ -149,12 +207,14 @@ class SettingsRepository(
     private fun parse(prefs: Preferences): AppSettings {
         val storedAccepted = prefs[KEY_CONSENT_ACCEPTED] ?: false
         val storedVersion = prefs[KEY_CONSENT_VERSION] ?: 0
+        val setupCompleted = prefs[KEY_SETUP_COMPLETED] ?: false
         return AppSettings(
-            consentAccepted = isConsentEffective(storedAccepted, storedVersion),
+            consentAccepted = isConsentEffective(storedAccepted, storedVersion, setupCompleted),
             consentVersion = storedVersion,
             consentAcceptedAtMs = prefs[KEY_CONSENT_ACCEPTED_AT] ?: 0L,
             onboardingDismissed = prefs[KEY_ONBOARDING_DISMISSED] ?: false,
             serviceSetupAcknowledged = prefs[KEY_SERVICE_SETUP_ACK] ?: false,
+            setupCompleted = setupCompleted,
             masterEnabled = prefs[KEY_MASTER_ENABLED] ?: false,
             skipToastEnabled = prefs[KEY_SKIP_TOAST_ENABLED] ?: true,
             keepAliveNotificationEnabled = prefs[KEY_KEEP_ALIVE_NOTIFICATION_ENABLED] ?: true,
@@ -202,6 +262,36 @@ class SettingsRepository(
 
     suspend fun setAccidentalJumpGuardEnabled(enabled: Boolean): Boolean = safeEdit { prefs ->
         prefs[KEY_ACCIDENTAL_JUMP_GUARD_ENABLED] = enabled
+    }
+
+    /**
+     * Persists wizard completion. Completing also marks the legacy onboarding flags acknowledged
+     * and silently refreshes an outdated stored consent version for already-consented users.
+     */
+    suspend fun setSetupCompleted(completed: Boolean): Boolean = safeEdit { prefs ->
+        prefs[KEY_SETUP_COMPLETED] = completed
+        if (completed) {
+            prefs[KEY_ONBOARDING_DISMISSED] = true
+            prefs[KEY_SERVICE_SETUP_ACK] = true
+            val accepted = prefs[KEY_CONSENT_ACCEPTED] ?: false
+            if (accepted && (prefs[KEY_CONSENT_VERSION] ?: 0) < DISCLOSURE_VERSION) {
+                prefs[KEY_CONSENT_VERSION] = DISCLOSURE_VERSION
+            }
+        }
+    }
+
+    /**
+     * Wizard "自动点击 / 仅识别" mode for all currently selected apps in one atomic DataStore edit.
+     * Unselected apps are untouched; custom texts and preview markers are preserved.
+     */
+    suspend fun setAllSelectedAutoClick(autoClick: Boolean): Boolean = safeEdit { prefs ->
+        val apps = parseApps(prefs).toMutableMap()
+        for ((packageName, cfg) in apps.toMap()) {
+            if (cfg.selected && cfg.autoClick != autoClick) {
+                apps[packageName] = cfg.copy(autoClick = autoClick)
+            }
+        }
+        prefs[KEY_APP_CONFIGS] = json.encodeToString(AppConfigsWrapper(apps))
     }
 
     suspend fun setAppSelected(packageName: String, selected: Boolean): Boolean = safeEdit { prefs ->
@@ -386,6 +476,7 @@ class SettingsRepository(
         val KEY_CONSENT_ACCEPTED_AT = longPreferencesKey("consent_accepted_at_ms")
         val KEY_ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
         val KEY_SERVICE_SETUP_ACK = booleanPreferencesKey("service_setup_acknowledged")
+        val KEY_SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
         val KEY_MASTER_ENABLED = booleanPreferencesKey("master_enabled")
         val KEY_SKIP_TOAST_ENABLED = booleanPreferencesKey("skip_toast_enabled")
         val KEY_KEEP_ALIVE_NOTIFICATION_ENABLED = booleanPreferencesKey("keep_alive_notification_enabled")

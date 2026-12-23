@@ -60,12 +60,14 @@ import com.example.splashskipper.ui.screens.DisclosureScreen
 import com.example.splashskipper.ui.screens.HomeScreen
 import com.example.splashskipper.ui.screens.RecordsScreen
 import com.example.splashskipper.ui.screens.ServiceSetupScreen
+import com.example.splashskipper.ui.screens.SetupWizardScreen
 import com.example.splashskipper.ui.screens.SettingsScreen
 import com.example.splashskipper.ui.screens.StatsScreen
 import com.example.splashskipper.ui.screens.WelcomeScreen
 import kotlinx.coroutines.launch
 
 object Routes {
+    const val SETUP = "setup"
     const val WELCOME = "welcome"
     const val DISCLOSURE_CONSENT = "disclosure_consent"
     const val DISCLOSURE_REVIEW = "disclosure_review"
@@ -107,12 +109,11 @@ fun SplashSkipperRoot(container: AppContainer) {
     var startRoute by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.settingsLoaded) {
         if (uiState.settingsLoaded && startRoute == null) {
-            startRoute = when {
-                uiState.settings.consentAccepted && !uiState.settings.serviceSetupAcknowledged -> Routes.SERVICE_SETUP
-                uiState.settings.consentAccepted -> Routes.MAIN_HOME
-                uiState.settings.onboardingDismissed -> Routes.MAIN_HOME
-                else -> Routes.WELCOME
-            }
+            // New users always start in the 6-step wizard. Legacy users who already completed the
+            // old onboarding are migrated to setupCompleted = true by SettingsRepository, so they
+            // open straight to the home screen. The legacy welcome/disclosure/service routes stay
+            // registered below for "re-view disclosure" and similar entries.
+            startRoute = setupStartRoute(uiState.settings.setupCompleted)
         }
     }
 
@@ -136,6 +137,29 @@ fun SplashSkipperRoot(container: AppContainer) {
         }
     }
     // Consented users review the disclosure read-only; everyone else goes through re-consent.
+    val openBatteryOptimizationSettings: () -> Unit = {
+        val opened = SystemSettingsNavigator.requestIgnoreBatteryOptimizations(context)
+        if (!opened) {
+            showSnackbar(SnackbarMessage("无法打开电池优化设置，请在系统设置中手动将清屏设为不限制"))
+        }
+    }
+    val openAutoStartSettings: () -> Unit = {
+        val opened = SystemSettingsNavigator.openAutoStartSettings(context)
+        if (!opened) {
+            showSnackbar(SnackbarMessage("无法打开自启动管理，请在本应用的应用信息页中手动允许后台运行"))
+        }
+    }
+    // Re-running the wizard keeps all existing settings (whitelist, modes, keep-alive, ...) and
+    // only flips setupCompleted back to false so the get-started route shows the wizard again.
+    val rerunSetupWizard: () -> Unit = {
+        scope.launch {
+            if (vm.setSetupCompleted(false)) {
+                navController.navigate(Routes.SETUP) { launchSingleTop = true }
+            } else {
+                showSnackbar(SnackbarMessage("保存失败，请重试"))
+            }
+        }
+    }
     val openDisclosure: () -> Unit = {
         val route = if (uiState.settings.consentAccepted) Routes.DISCLOSURE_REVIEW else Routes.DISCLOSURE_CONSENT
         navController.navigate(route) { launchSingleTop = true }
@@ -179,6 +203,26 @@ fun SplashSkipperRoot(container: AppContainer) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(navController = navController, startDestination = start) {
+            composable(Routes.SETUP) {
+                SetupWizardScreen(
+                    uiState = uiState,
+                    appListState = appListState,
+                    onAcceptConsent = { vm.acceptConsent() },
+                    onSelectAllAppsPreview = { vm.selectAllAppsForPreview() },
+                    onSetAppSelected = { pkg, selected -> vm.setAppSelected(pkg, selected) },
+                    onSetAllSelectedAutoClick = { auto -> vm.setAllSelectedAutoClick(auto) },
+                    onSetKeepAliveNotification = { vm.setKeepAliveNotificationEnabled(it) },
+                    onSetSkipToast = { vm.setSkipToastEnabled(it) },
+                    onSetAccidentalJumpGuard = { vm.setAccidentalJumpGuardEnabled(it) },
+                    onRefreshSystemPermissions = { vm.refreshSystemPermissions(context) },
+                    onOpenAccessibilitySettings = openAccessibilitySettings,
+                    onOpenAppInfo = openAppInfo,
+                    onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
+                    onOpenAutoStartSettings = openAutoStartSettings,
+                    onComplete = { vm.setSetupCompleted(true) },
+                    onFinished = { navController.navigateAndClear(Routes.MAIN_HOME) }
+                )
+            }
             composable(Routes.WELCOME) {
                 WelcomeScreen(
                     onStart = { navController.navigate(Routes.DISCLOSURE_CONSENT) },
@@ -239,7 +283,10 @@ fun SplashSkipperRoot(container: AppContainer) {
                     pendingImport = pendingImport,
                     onOpenDisclosure = openDisclosure,
                     onOpenAccessibilitySettings = openAccessibilitySettings,
-                    onOpenAppInfo = openAppInfo
+                    onOpenAppInfo = openAppInfo,
+                    onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
+                    onOpenAutoStartSettings = openAutoStartSettings,
+                    onRerunSetupWizard = rerunSetupWizard
                 )
             }
             composable(Routes.MAIN_APPS) {
@@ -256,7 +303,10 @@ fun SplashSkipperRoot(container: AppContainer) {
                     pendingImport = pendingImport,
                     onOpenDisclosure = openDisclosure,
                     onOpenAccessibilitySettings = openAccessibilitySettings,
-                    onOpenAppInfo = openAppInfo
+                    onOpenAppInfo = openAppInfo,
+                    onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
+                    onOpenAutoStartSettings = openAutoStartSettings,
+                    onRerunSetupWizard = rerunSetupWizard
                 )
             }
         }
@@ -310,7 +360,10 @@ private fun MainScaffold(
     pendingImport: SettingsBackupData?,
     onOpenDisclosure: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onOpenAppInfo: () -> Unit
+    onOpenAppInfo: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
+    onOpenAutoStartSettings: () -> Unit,
+    onRerunSetupWizard: () -> Unit
 ) {
     // Save each tab's scroll/list state so switching tabs feels instant and keeps position.
     val tabStateHolder = rememberSaveableStateHolder()
@@ -442,18 +495,9 @@ private fun MainScaffold(
                         onToggleSkipToast = { vm.setSkipToastEnabled(it) },
                         onToggleKeepAliveNotification = { vm.setKeepAliveNotificationEnabled(it) },
                         onToggleAccidentalJumpGuard = { vm.setAccidentalJumpGuardEnabled(it) },
-                        onOpenBatteryOptimizationSettings = {
-                            val opened = SystemSettingsNavigator.requestIgnoreBatteryOptimizations(context)
-                            if (!opened) {
-                                showSnackbar(SnackbarMessage("无法打开电池优化设置，请在系统设置中手动将清屏设为不限制"))
-                            }
-                        },
-                        onOpenAutoStartSettings = {
-                            val opened = SystemSettingsNavigator.openAutoStartSettings(context)
-                            if (!opened) {
-                                showSnackbar(SnackbarMessage("无法打开自启动管理，请在本应用的应用信息页中手动允许后台运行"))
-                            }
-                        },
+                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                        onOpenAutoStartSettings = onOpenAutoStartSettings,
+                        onRerunSetupWizard = onRerunSetupWizard,
                         onOpenDebugFixture = openFixture,
                         pendingImport = pendingImport,
                         onExportSettings = { uri -> vm.exportSettings(uri) },

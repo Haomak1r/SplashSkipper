@@ -1,12 +1,13 @@
 # 清屏
 
-> **原名 SplashSkipper（开屏跳过助手），v0.4.0 起更名为「清屏」**；包名保持 `com.example.splashskipper` 不变，可直接覆盖升级；仓库名保持不变。
+> **原名 SplashSkipper（开屏跳过助手），v0.4.0 起更名为「清屏」**；包名保持 `com.example.splashskipper` 不变，可直接覆盖升级；仓库名保持不变。**v0.4.1 起首次打开进入 6 步设置向导，一次完成全部选项，之后打开直达首页。**
 
 **清屏**是一款**本地、离线、无联网权限**的 Android 原生工具：在你勾选的应用进入前台后的有限启动窗口内，通过 `AccessibilityService` 读取界面节点，识别应用自己提供的开屏广告“跳过”按钮并最多点击一次，减少开屏误触导致的跳转；同时提供按应用统计、可选的开机自启/保活与实验性误触回弹。
 
 - 产品名称：**清屏**（开屏广告自动跳过，少一点打扰）
 - 包名：`com.example.splashskipper`
-- 最低系统：Android 10（minSdk 29）；compileSdk / targetSdk 35；版本 `0.4.0`（versionCode 5）
+- 最低系统：Android 10（minSdk 29）；compileSdk / targetSdk 35；版本 `0.4.1`（versionCode 6）
+- 首次设置：v0.4.1 起首次打开进入 6 步向导（欢迎 → 用途说明与同意 → 开启无障碍服务 → 选择应用与默认模式 → 保活与通知 → 完成），完成后所有设置持久化，之后打开直达首页；可随时在「设置 → 关于清屏 → 重新运行设置向导」重新进入
 - 语言与 UI：Kotlin + Jetpack Compose + Material 3，看板娘「小清」（AI 生成插画，doubao-seedream-5.0-pro）
 - 架构：单 Gradle `app` 模块，内部按 `ui / service / engine / rules / data / diagnostics` 分包
 - 无服务器、无账号、无广告 SDK、无统计 SDK；**Manifest 不申请 INTERNET 权限**
@@ -14,6 +15,40 @@
 - **不保证所有 App、所有版本均可跳过**
 
 > 本工具只尝试点击应用官方提供的“跳过”控件，不拦截网络广告，不伪造广告曝光或点击，不绕过倒计时、登录、付费或任何验证。无法确认时安全失败，不点击。
+
+## 首次设置向导（v0.4.1 起）
+
+首次安装（本地持久化的 `setupCompleted = false`）启动时进入 `setup` 路由，用 6 步向导一次布置好全部选项；顶部显示「第 N / 6 步」与 6 段进度点，底部「上一步 / 下一步」（大字体或窄屏时按钮自动改为纵向排列，不截断文字）。完成后所有选择即时持久化到本机 DataStore，后续打开直达首页，不再重复弹引导或重新同意。
+
+| 步骤 | 内容与行为 |
+|---|---|
+| 1. 欢迎 | `img_hero` 看板娘主视觉背景；标题「清屏」+“只需这一次设置，之后打开即用”；按钮「开始设置」 |
+| 2. 用途说明与同意 | 复用现有无条件披露全文（7 节）与必须勾选的同意复选框；**勾选并点击下一步、`acceptConsent` suspend 持久化成功后才会进入下一步**；写明“默认会把所有应用设为「仅识别」，确认无误后可一键切换为自动点击”以及同意版本更新说明；写入失败留在本步提示“保存失败，请重试” |
+| 3. 开启无障碍服务 | 复用服务四态（正在运行 / 未开启 / 已授权但未运行 / 正在确认服务状态…）状态检测、“去开启无障碍服务”、Android 13+ 侧载「允许受限设置」三步引导与“打开本应用的应用信息页”；检测到服务已连接后自动把「下一步」高亮为主按钮；未开启时仍可稍后开启（下一步可用），完成页会列出提示 |
+| 4. 选择应用与默认模式 | 两个大按钮：「全部应用加入（推荐）」（对当前所有可启动应用执行原子 `selectAllForPreview`，全部加入并设为仅识别）与「我来选择」（向导内嵌应用列表逐项勾选，不离开向导）；显示当前已选数量；`SegmentedToggle`「仅识别（安全，先验证）」/「自动点击」：切到自动点击时弹出确认文案“开启后，打开应用出现跳过按钮时会自动点一下，每次打开最多点一次；只写「跳过」两字的按钮仍需先预览确认一次”，确认后通过一次原子 `setAllSelectedAutoClick(true)` 写入所有已选应用，切回仅识别同样一次原子写入 `false`；未选择应用时提示先选应用且不弹确认 |
+| 5. 保活与通知（可跳过） | 一张自检卡，三项各自带状态与按钮，完成一项立即保存并刷新：①「常驻通知与保活」开关（默认开；打开且 Android 13+ 未授予通知权限时请求 `POST_NOTIFICATIONS`，拒绝时显示说明但不阻塞）；②「电池优化」→「设置为不限制」（既有 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 流程，返回后刷新状态）；③「自启动管理」→「去设置」（既有 ROM 跳转逻辑，失败回退应用信息页）并提示“部分手机需在系统里允许自启动/后台运行”。另有默认折叠的「更多选项」：跳过提示 Toast（默认开）、误触保护（实验，默认关）、快捷设置磁贴说明 |
+| 6. 完成 | 使用透明全身立绘 `img_mascot`（同时消除该资源的未引用 lint 提示）+「一切就绪」；汇总已选应用数、默认模式、无障碍服务状态、保活与通知状态；若有未完成项（如无障碍未开启、未选择应用、常驻通知关闭）用中性色卡片列出并给「去开启」按钮；点击「开始使用」调用 suspend 写入 `setupCompleted = true` 并清空返回栈进入首页，写入失败留在本页显示“保存失败，请重试” |
+
+### 默认值
+
+| 项目 | 首次向导默认值 / 说明 |
+|---|---|
+| 无障碍用途同意 | 未同意；第 2 步必须主动勾选并持久化（`DISCLOSURE_VERSION = 3`）才能继续 |
+| 应用选择 | 初始未选择；可由「全部应用加入（推荐）」一次加入当前全部可启动应用，或「我来选择」逐项勾选 |
+| 应用默认模式 | 仅识别（安全，先验证），只记录不点击；自动点击需在确认弹窗中明确确认 |
+| 常驻通知与保活 | 默认开启；Android 13+ 开启时可选请求通知权限，拒绝后保活服务仍运行、常驻通知不可见 |
+| 电池优化 / 自启动管理 | 由用户在系统页面手动确认/允许，向导不会静默修改系统设置；可跳过 |
+| 跳过提示 Toast | 默认开启（位于「更多选项」折叠内） |
+| 误触保护 | 实验性，默认关闭（位于「更多选项」折叠内） |
+| 快捷设置磁贴 | 仅提供添加入口说明，不默认添加、不保活 |
+
+### 导航、重新运行与升级兼容
+
+- **数据与启动路由**：`AppSettings` 新增持久化字段 `setupCompleted: Boolean = false`（DataStore key `setup_completed`）。启动时 `setupCompleted == false` → `setup` 向导；否则直接进入主界面 `home`。旧欢迎 / 披露 / 开启服务页面及其逻辑全部保留，继续供“查看披露全文”等入口复用。
+- **不再因披露版本升级重复弹披露**：保留 `DISCLOSURE_VERSION` 机制，但只有当 `consentVersion < DISCLOSURE_VERSION` **且** `setupCompleted == false`（从未完成向导）时才要求重新同意；已完成向导的用户视为继续同意，后台静默把 `consentVersion` 更新到当前版本（在 DataStore `edit {}` 内持久化）。涉及数据收集或使用方式的重大变更仍会通过应用更新说明告知；该说明同时展示在披露页与向导同意步骤中，用户仍可随时在设置中查看披露或撤回同意。
+- **老版本升级兼容**：从 v0.4.0 及更早版本覆盖升级时，若 DataStore 尚无 `setup_completed` 键，且已有 `consentAccepted == true`，首次启动 v0.4.1 会自动写入 `setupCompleted = true`（并静默刷新落后的 `consentVersion`），**不显示向导**，直接进入首页并保留原白名单、应用模式、预览标记、记录与统计；尚未同意过的用户（包括曾点过“暂不开启，先看看”的用户）会进入向导完成一次设置。
+- **重新运行设置向导**：在「设置 → 关于清屏」卡片点击「重新运行设置向导」，应用只会把 `setupCompleted` 置回 `false` 并进入 `setup` 向导；**不会清空白名单、自定义文案、预览标记、记录或统计**，向导内以现有设置作为默认值（已同意则复选框初始勾选且无需重复写入；已选应用数量与模式实时反映当前配置；可直接点「开始使用」重新写回 `setupCompleted = true`）。若未完成向导就退出，下次启动仍会进入向导直至完成。
+- **权限不变**：向导不新增任何权限，仍为 `RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`POST_NOTIFICATIONS`（可选）、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 与 AndroidX 自动添加的应用私有签名级 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，仍无 `INTERNET`；无障碍、电池优化与通知权限都必须由用户在系统界面主动开启或确认，向导不会绕过系统限制。
 
 ## 权限与系统限制说明（请先阅读）
 
@@ -57,18 +92,27 @@ Android 不允许普通第三方应用直接“监听/屏蔽触摸”或“替�
 | WebView / 自绘 / 游戏引擎 / 纯图片开屏 | **无法实现** | 无障碍节点不可读或没有跳过按钮 |
 | 绕过倒计时 / 登录 / 付费 / 权限弹窗 | **无法实现** | 安全边界不绕过，无法确认时放弃 |
 
-## 下载 APK（GitHub Release：v0.4.0）
+## 下载 APK（GitHub Release：v0.4.1）
 
 - 发布页：[GitHub Releases — Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper/releases/latest)
 - 源码仓库：[https://github.com/Haomak1r/SplashSkipper](https://github.com/Haomak1r/SplashSkipper)
-- 下载：`SplashSkipper-v0.4.0.apk`（3,853,381 字节，约 3.7 MB）—— **Release 优化构建**（R8 混淆/压缩 + 资源压缩 + 基线 Profile；使用本机 Android Debug 证书签名，与 v0.1.0/v0.2.0/v0.3.0/v0.3.1 为同一证书，可直接侧载安装/覆盖升级；仅用于侧载测试，正式分发前请自行配置正式签名）
-- SHA-256：`362295a1c553b67043e36f060bef11e3e020860304765f541e911ee2636d1bdf`（Release 同时提供 `SplashSkipper-v0.4.0.apk.sha256`，内容格式为 `<SHA-256>  SplashSkipper-v0.4.0.apk`）
-- 测试用 Debug 包（约 28 MB，包含仅 Debug 可见的“模拟开屏广告”测试页与测试规则）不随 v0.4.0 Release 上传，需要时在本地执行 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
-- 安装：`adb install -r SplashSkipper-v0.4.0.apk`，或传到手机用文件管理器安装（覆盖升级包名不变，数据保留）
-- 首次使用请先在应用内阅读披露并手动开启无障碍服务（Android 13+ 侧载需先“允许受限设置”），并**先用“仅识别（预览）”验证**再开启自动点击。
-- 旧版本 v0.1.0（Debug APK）、v0.2.0、v0.3.0、v0.3.1 仍可在 GitHub Releases 页面查看与下载（v0.4.0 起产品更名为「清屏」）。
+- 下载：`SplashSkipper-v0.4.1.apk`（4,098,042 字节，约 3.9 MB）—— **Release 优化构建**（R8 混淆/压缩 + 资源压缩 + 基线 Profile；使用本机 Android Debug 证书签名，与 v0.1.0/v0.2.0/v0.3.0/v0.3.1/v0.4.0 为同一证书，可直接侧载安装/覆盖升级；仅用于侧载测试，正式分发前请自行配置正式签名）
+- SHA-256：`d6ac305f4e900fc51bca945911cc9b891a3aff9a447b37947f580ad7c8db4665`（Release 同时提供 `SplashSkipper-v0.4.1.apk.sha256`，内容格式为 `<SHA-256>  SplashSkipper-v0.4.1.apk`）
+- 测试用 Debug 包（约 28 MB，包含仅 Debug 可见的“模拟开屏广告”测试页与测试规则）不随 v0.4.1 Release 上传，需要时在本地执行 `./gradlew :app:assembleDebug` 生成 `app/build/outputs/apk/debug/app-debug.apk`。
+- 安装：`adb install -r SplashSkipper-v0.4.1.apk`，或传到手机用文件管理器安装（覆盖升级包名不变，数据保留）
+- 首次使用：全新安装会在首次打开进入 6 步设置向导，按步骤阅读披露并手动开启无障碍服务（Android 13+ 侧载需先“允许受限设置”）、选择应用与模式、按需配置保活；默认所有应用为「仅识别」，**请先用“仅识别（预览）”验证**再开启自动点击。从 v0.4.0 及更早版本覆盖升级且已同意披露的老用户不会看到向导，直接进入首页。
+- 旧版本 v0.1.0（Debug APK）、v0.2.0、v0.3.0、v0.3.1、v0.4.0 仍可在 GitHub Releases 页面查看与下载（v0.4.0 起产品更名为「清屏」）。
 
 > 说明：GitHub Release 中的 APK 由 `app/build/outputs/apk/release/app-release.apk` 重命名得到，内容完全一致（字节数与 SHA-256 已核对）；SHA-256 校验值同时随 Release 的 `.sha256` 资产提供。
+
+### v0.4.1 更新内容
+
+本版本新增**首次设置向导**，把原先分散在欢迎页、披露页、开启服务页、应用页与设置页的首次配置合并为一次性的 6 步流程；修复一处全量无缓存测试的偶发超时；**不申请任何新权限**（权限列表与 v0.4.0 完全一致，仍无 `INTERNET`），不改变“只点官方跳过按钮、危险词否决、安全区域、尺寸限制、敏感页面中止、每会话最多 2 个动作且最多一次成功点击、失败不循环重试”的安全边界：
+
+- **首次设置向导（A）**：新增 `setup` 路由与 `SetupWizardScreen.kt` / `SetupWizardLogic.kt`；`setupCompleted == false` 时作为起始页，完成后（持久化 `setup_completed = true`）后续启动直达首页。6 步为：欢迎（`img_hero` + 标题「清屏」+“只需这一次设置，之后打开即用”）→ 用途说明与同意（复用 7 节披露全文、必须勾选并经 `acceptConsent` suspend 持久化后才进下一步，包含默认仅识别的说明）→ 开启无障碍服务（复用四态检测、受限设置引导、应用信息页，连接后高亮下一步，未开启可稍后）→ 选择应用与默认模式（「全部应用加入（推荐）」一次 `selectAllForPreview` /「我来选择」内嵌勾选列表；`SegmentedToggle` 仅识别/自动点击，切自动点击弹确认文案，确认后一次原子 `setAllSelectedAutoClick(true)`，显示已选数量）→ 保活与通知（可跳过；常驻通知默认开 + Android 13+ 开启时请求通知权限、拒绝显示说明不阻塞；电池优化「设置为不限制」；自启动管理「去设置」+ 提示；折叠「更多选项」含跳过提示默认开、误触保护实验默认关、磁贴说明）→ 完成（`img_mascot` +「一切就绪」+ 汇总已选应用数/模式/服务状态/保活状态，未完成项用中性色列出并给「去开启」，点击「开始使用」写入 `setupCompleted = true` 并清栈进首页）。顶部显示「第 N / 6 步」与 6 段进度点，底部「上一步 / 下一步」在窄屏或大字体下自动纵向排列不截断；`img_mascot` 被完成页直接引用，消除了此前的未引用资源警告。
+- **同意版本与升级兼容（A）**：`AppSettings` 新增持久化 `setupCompleted`；不再因披露版本升级重复弹披露——仅当 `consentVersion < DISCLOSURE_VERSION` 且从未完成向导时才要求重新同意，已完成向导的用户视为继续同意并在后台静默更新 `consentVersion`（重大变更仍通过更新说明告知，披露页与向导同意步骤已补充说明）。老用户升级（DataStore 无 `setup_completed` 且 `consent_accepted == true`）首次启动 v0.4.1 自动写入 `setupCompleted = true` 并静默刷新同意版本，直接进首页、不显示向导且保留原白名单与配置；旧欢迎/披露/服务页面逻辑保留。设置页「关于清屏」新增「重新运行设置向导」按钮：只把 `setupCompleted` 置回 `false` 并进入向导，保留现有设置作为默认值、不清空白名单。
+- **稳定性修复（B）**：`SkipCoordinatorTest.nearMissDiagnosticIsSkippedWhenRealCandidateIsHandledLater` 及同类等待异步点击/超时/误触回弹结果的断言改为确定性等待：新增引擎 Handler 屏障 `awaitEngineIdle`（通过 `onPackageStateChanged` 的 `applied` 计数器确认上一条扫描/点击结果消息已处理并已登记延迟重扫后才推进 Robolectric 暂停时钟），以及 `awaitClickRequests`（在真实超时上限内小步推进暂停时钟并重发内容变化事件，释放节流重扫），不再依赖可能竞态的真实 `Thread.sleep`；生产代码的协调策略未改变。
+- **测试与文档（C）**：自动化测试扩充至 **258 项**（42 个测试类，新增 `SetupWizardLogicTest` 6 项、`SetupWizardUiTest` 12 项与 `SettingsRepositoryTest` 5 项以及扩充的同意/升级兼容断言）；连续 3 次全量无缓存运行全部通过；lint 0 errors，8 条 warning（依赖版本提示 6 条、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 政策提示 1 条、历史颜色 `ic_launcher_ring` 未引用 1 条）与 1 条 information（`AutoboxingStateCreation`）；README 新增「首次设置向导」小节与 v0.4.1 下载信息。
 
 ### v0.4.0 更新内容
 
@@ -154,7 +198,7 @@ SplashSkipper/
         │       ├── MainActivity.kt
         │       ├── di/AppContainer.kt             # 手动依赖注入（UI 与服务同进程共用）
         │       ├── data/
-        │       │   ├── AppSettings.kt             # DataStore：同意(v3)、总开关、跳过提示开关、常驻通知保活开关(默认开)、误触保护开关(默认关)、白名单、每应用预览/自动/自定义文案/弱文案开关、规则版本；导入与批量操作原子写入
+        │       │   ├── AppSettings.kt             # DataStore：同意(v3)、setup_completed（老用户自动迁移+同意版本静默刷新）、总开关、跳过提示开关、常驻通知保活开关(默认开)、误触保护开关(默认关)、白名单、每应用预览/自动/自定义文案/弱文案开关、规则版本；init 迁移、导入/批量/全选自动点击原子写入
         │       │   ├── CustomTextRules.kt         # 纯 Kotlin：应用自定义识别文案的 trim/长度/控制字符/去重/上限 5 条校验与清洗
         │       │   ├── SettingsBackup.kt          # 纯 Kotlin：设置备份 JSON 导出 toJson、严格校验 parse（不含同意/记录，导入重置预览标记）
         │       │   ├── RecordFactory.kt           # 纯 Kotlin 记录工厂（墙上时钟时间戳，可单测）
@@ -192,11 +236,12 @@ SplashSkipper/
         │       │   └── ServiceRuntime.kt          # 服务 WeakReference、connected、unsupportedPackages、filterApplyFailed
         │       ├── diagnostics/Diagnostics.kt     # 仅输出短代码的 debug 日志
         │       └── ui/
-        │           ├── SplashSkipperRoot.kt       # 导航：欢迎/披露(同意|查看)/开启服务/主界面 + Snackbar
-        │           ├── AppViewModel.kt            # UiState/AppListState、确认态、可取消刷新、撤回同意结果；SAF 设置导入/导出与 CSV 导出读写、批量操作
+        │           ├── SplashSkipperRoot.kt       # 导航：起始 setup（setupCompleted==false）或主界面；保留欢迎/披露(同意|查看)/开启服务页面 + Snackbar；设置页重新运行向导入口
+        │           ├── AppViewModel.kt            # UiState/AppListState、确认态、可取消刷新、撤回同意结果；setupCompleted 写入、全选自动点击、SAF 设置导入/导出与 CSV 导出读写、批量操作
         │           ├── UiLogic.kt                 # 纯逻辑：首页下一步/总开关副标题/运行副状态/应用列表空态
+        │           ├── SetupWizardLogic.kt        # 纯逻辑：起始路由、第 N / 6 步标签、已选模式/全选自动点击判定、服务短标签、完成页汇总与待办判定
         │           ├── SnackbarMessage.kt
-        │           ├── DisclosureText.kt          # 独立披露全文（版本 3，含误触保护仅读前台包名说明）
+        │           ├── DisclosureText.kt          # 独立披露全文（版本 3，含误触保护仅读前台包名说明）+ CONSENT_VERSION_NOTE（同意版本静默刷新与重大变更更新说明）
         │           ├── SystemSettingsNavigator.kt # 打开无障碍/通用设置、应用信息页、ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS、ROM 自启动管理 Intent、电池优化/通知权限状态查询
         │           ├── components/Common.kt       # 自适应按钮/分段开关/统计行（数字 AnimatedContent 动效）、状态徽章、RecordRow（中文映射+长按）、受限设置引导卡
         │           ├── components/Mascot.kt       # 看板娘小清图片 MascotImage / FloatingMascot（2.6s 浮动，遵循系统动画缩放）
@@ -204,12 +249,13 @@ SplashSkipper/
         │           ├── components/RecordFormatting.kt / RecordLabels.kt / RecordListBuilder.kt / RecordSummary.kt / RecordFilter.kt  # 时间格式、中文映射、分组、应用行“上次结果”、记录结果筛选（含误触回弹）
         │           ├── components/WeeklySkipStats.kt / WeeklySkipChart.kt  # 最近 7 天统计纯函数 + Compose Canvas 柱状图卡片（显示于统计页）
         │           ├── components/RecordsCsv.kt   # RFC 4180 CSV 生成纯函数 buildRecordsCsv、BOM 常量与导出文件名
-        │           ├── screens/OnboardingScreens.kt # 欢迎页（img_hero 背景）/披露/开启无障碍服务
+        │           ├── screens/SetupWizardScreen.kt # 首次设置向导 6 步：欢迎/同意/无障碍/应用与模式/保活与更多选项/完成（img_mascot+汇总）
+        │           ├── screens/OnboardingScreens.kt # 旧欢迎页（img_hero 背景）/披露/开启无障碍服务页面（保留复用，含同意版本说明）
         │           ├── screens/HomeScreen.kt      # 首页：img_hero_banner 横幅+今日已跳过、下一步引导+浮动小清、三统计卡、最近记录
         │           ├── screens/AppsScreen.kt      # 应用列表、行内“更多选项”自定义文案/弱文案开关弹层、上次结果、批量操作按钮与确认弹窗
         │           ├── screens/StatsScreen.kt     # 统计页：横幅三数字、7 天图、按应用列表（进度条/已卸载/误触回弹）、小清空态
         │           ├── screens/RecordsScreen.kt   # 统计卡、导出记录按钮、结果筛选 chips（全部/已跳过/仅识别/已点击/误触回弹/未成功）、记录列表（7 天图已移至统计页）
-        │           └── screens/SettingsScreen.kt  # 无障碍服务、受限设置、同意与隐私、反馈、开机自启与保活自检清单、误触保护、本地记录、备份与恢复、规则与隐私、关于清屏、帮助
+        │           └── screens/SettingsScreen.kt  # 无障碍服务、受限设置、同意与隐私、反馈、开机自启与保活自检清单、误触保护、本地记录、备份与恢复、规则与隐私、关于清屏（含重新运行设置向导）、帮助
         ├── debug/
         │   ├── AndroidManifest.xml                # 注册 Debug 专用模拟开屏页面
         │   └── java/.../debug/FixtureActivity.kt  # 模拟开屏广告（仅用于真机验证，不代表任何真实 App）
@@ -222,7 +268,7 @@ SplashSkipper/
             ├── engine/CoordinatorPoliciesTest.kt / SkipToastPolicyTest.kt / TileStatePolicyTest.kt / KeepAlivePolicyTest.kt / AccidentalJumpPolicyTest.kt
             ├── rules/RulePackValidatorTest.kt
             ├── service/SkipCoordinatorTest.kt / ClickExecutorTest.kt / ServiceRuntimeTest.kt / SkipTileServiceManifestTest.kt / KeepAliveServiceManifestTest.kt  # Robolectric 协调器集成/线程/运行时/磁贴与保活 Manifest/通知测试
-            ├── ui/UiLogicTest.kt / SystemSettingsNavigatorTest.kt / BrandUiTest.kt / StatsScreenUiTest.kt / KeepAliveSettingsUiTest.kt
+            ├── ui/UiLogicTest.kt / SystemSettingsNavigatorTest.kt / BrandUiTest.kt / StatsScreenUiTest.kt / KeepAliveSettingsUiTest.kt / SetupWizardLogicTest.kt / SetupWizardUiTest.kt
             ├── ui/components/RecordListBuilderTest.kt / RecordLabelsTest.kt / RecordSummaryTest.kt / WeeklySkipStatsTest.kt / RecordFilterTest.kt / RecordsCsvTest.kt / AppStatsTest.kt
             └── ui/DisclosureBackStackUiTest.kt / AppsStatesUiTest.kt / ComposeUiSmokeTest.kt / HomeStatsUiTest.kt / RestrictedSettingsGuideUiTest.kt / AppsCustomTextUiTest.kt / RecordsScreenUiTest.kt / SettingsBackupUiTest.kt / AppsBatchActionsUiTest.kt  # Robolectric Compose UI 测试
 ```
@@ -299,7 +345,7 @@ Debug 构建会自动为“清屏”自身注入与示例 `com.example.fixture` 
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
 2. 也可把 APK 传到手机，用文件管理器/浏览器点击安装（需要允许“安装未知应用”）。
-3. 首次启动后按应用内流程完成：欢迎页 → 阅读独立披露并勾选 → 点击“同意并去开启” → 在系统无障碍设置中手动开启服务 → 返回后选择应用。
+3. 首次启动后按 6 步设置向导完成：欢迎 → 阅读独立披露并勾选同意 → 在系统无障碍设置中手动开启服务（可稍后）→ 全部应用加入/自己勾选并选择默认模式（默认仅识别）→ 按需配置保活与通知（可跳过）→ 完成页点「开始使用」。完成后再次打开直接进入首页；老版本已同意用户覆盖升级不会看到向导。需要重走流程时在「设置 → 关于清屏 → 重新运行设置向导」进入（保留现有设置）。
 
 > 注意：Release 构建已启用 R8/资源压缩，但为便于侧载测试，`signingConfig` 仍使用本机 debug 证书（与之前 Debug 包同一证书，可直接覆盖升级）；正式分发前请在 `app/build.gradle.kts` 中配置自己的正式签名 keystore。
 
@@ -521,7 +567,7 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 
 只保存在本机应用私有 DataStore 中：
 
-- 是否同意无障碍披露（当前披露版本 `DISCLOSURE_VERSION = 3`）、披露版本、同意时间；版本低于 3 的旧同意视为需要重新同意（保留应用白名单与处理记录）；
+- 是否同意无障碍披露（当前披露版本 `DISCLOSURE_VERSION = 3`）、披露版本、同意时间、是否已完成首次设置向导（`setup_completed`，v0.4.1 新增）；仅当同意版本低于 3 **且**从未完成向导时才视为需要重新同意（保留应用白名单与处理记录）；已完成向导的用户在披露版本更新时视为继续同意，并在本机 DataStore `edit {}` 内静默把 `consent_version` 刷新到当前版本（重大变更仍通过应用更新说明告知，披露页与向导同意步骤有说明）；从 v0.4.0 及更早版本覆盖升级且已有 `consentAccepted == true` 的老用户首次启动自动写入 `setup_completed = true` 并刷新落后的同意版本，不显示向导；
 - 总开关、跳过时是否显示提示（`skip_toast_enabled`，默认开启）、常驻通知与保活开关（`keep_alive_notification_enabled`，默认开启）、误触保护开关（`accidental_jump_guard_enabled`，默认关闭）、已勾选应用白名单、每个应用“仅识别 / 自动点击”设置、是否已有预览匹配记录、每个应用的**弱文案识别开关**（`allowWeakText`，默认关闭），以及每个应用用户自行添加的**自定义识别文案**（`customTexts`，最多 5 条 × 1–16 字符，原样保存在本机 `app_configs` JSON 中）；
 - 规则版本号；
 - 最近最多 **200 条**处理记录：时间（墙上时钟 Unix 毫秒）、包名、结果状态、规则 ID、候选类型、原因代码，以及诊断记录可选的**九宫格位置**（`region`，仅“左上/中上/…/右下/中部”之一）和 `JUMP_REVERTED` 记录的**目标落地页包名**（`targetPackage`）；旧版本写入的错误时间戳（单调时钟值，早于 2020-01-01）在解析时自动过滤丢弃；
@@ -556,6 +602,12 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 - **常驻保活通知**只显示“清屏运行中 · 今日已拦截 N 次”与“暂停”动作，应用名/次数来自本地统计，不包含任何屏幕内容；点击打开本应用主界面；“暂停”只写本地总开关；`BootReceiver` 只读取本地设置与系统无障碍启用状态，通知权限未授予时不发通知；
 - **误触保护**（默认关闭）在开屏启动窗口内只读取 `rootInActiveWindow.packageName`（仅包名）与 `AccidentalJumpPolicy` 的内置常见落地页包名列表比较，不读取落地页任何界面内容、不记录落地页内容；命中时只执行一次系统返回键，并在本地记录中保存源应用包名与目标包名（`targetPackage`），同时累加源应用的误触回弹统计；
 - 统计页与记录页一样只从本地 DataStore 派生，不新增网络请求或第三方 SDK。
+
+**第 9 轮（v0.4.1）新增功能的本地数据边界**：
+
+- **首次设置向导**只读写本机既有 DataStore 字段：新增的 `setup_completed`（是否完成向导），以及 `consent_accepted` / `consent_version` / `consent_accepted_at_ms`、`master_enabled`、`skip_toast_enabled`、`keep_alive_notification_enabled`、`accidental_jump_guard_enabled` 与 `app_configs`（应用选择、仅识别/自动点击、自定义文案、弱文案开关等）；不新增网络请求、不新增权限、不新增任何屏幕内容采集，向导本身不执行识别或点击；
+- 向导中的「去开启无障碍服务 / 打开本应用的应用信息页 / 设置为不限制 / 去设置」只发送既有系统设置 Intent 或系统对话框请求，是否开启由系统页面决定；Android 13+ 的 `POST_NOTIFICATIONS` 仅在用户打开常驻通知开关时通过系统权限对话框请求，拒绝后只在本地显示说明、不阻塞向导；
+- 老用户升级迁移只在本机 DataStore 内补充 `setup_completed = true` 与刷新落后的 `consent_version`，不会修改白名单、应用模式、自定义文案、预览标记、处理记录或统计；「重新运行设置向导」只把 `setup_completed` 置回 `false`，不清空任何既有本地数据。
 
 **第 5 轮新增功能的本地数据边界**：
 
@@ -610,12 +662,13 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 20. **开机自启与保活边界**：无障碍服务由 Android 系统在开机后自动重新绑定，清屏不实现也不承诺“自启无障碍”；`KeepAliveService` 仅在“同意 + 总开关开启 + 常驻通知开关开启且无障碍服务已连接”时运行，Android 13+ 拒绝 `POST_NOTIFICATIONS` 后保活仍运行但常驻通知不可见；`onTaskRemoved` 及开机恢复在 Android 12+ 受后台启动 FGS 限制，失败仅捕获一次不重试；`BootReceiver` 只监听 `BOOT_COMPLETED`（不监听直接启动/快速开机），开机后可能延迟；各 ROM 自启动管理页 Intent 不同且无法可靠检测是否成功，失败会回退应用信息页；电池优化对话框需用户手动确认；即使用户开启全部保活措施，系统或用户强杀仍可能终止进程。常驻通知开关与误触保护开关不包含在设置备份文件中。
 21. **按应用统计边界**：`perAppStats` 自 v0.4.0 起独立累计，旧版本历史记录/计数不会回填为按应用统计（全局今日/累计已跳过计数保留）；每包今日次数在本地日期翻转后的读取/写入中清零，累计值保留；已卸载判断基于当前 MAIN/LAUNCHER 可启动列表，包名不在列表即灰显并标注“已卸载”（不保证在其他用户/工作资料下仍安装）；`JUMP_REVERTED` 不计入识别次数与“已跳过”，只计入独立「误触回弹」筛选与 `todayReverted/totalReverted`；按应用统计不受记录筛选影响，但会被“清除本地记录”一并清零；CSV 导出保持六列，不导出九宫格位置、目标包名和按应用统计。
 22. **误触保护边界（实验性，默认关闭）**：仅在开屏启动窗口内、扫描到 root 包名切换到内置常见浏览器/应用商店/购物/短视频等内容落地页列表且不等于目标应用/本应用/默认桌面/`com.android.systemui`/输入法（含 `inputmethod` 或 `.ime` 兜底）时，执行一次 `GLOBAL_ACTION_BACK`（每会话最多一次、计入每会话 2 次动作上限）；不会触发于未知包名，也可能误退回用户在开屏期间主动发起的正常跳转；系统/ROM 忽略返回键或 `performGlobalAction` 返回 false 时写入 `CLICK_FAILED` 而不计数误触回弹；不读取落地页界面内容；开启后披露版本为 3。
+23. **首次设置向导边界**：向导是本地配置流程，**不会自动开启无障碍服务，也不会静默修改电池优化或自启动设置**，也不能替代系统授权、Android 13+ 受限设置确认或厂商 ROM 的自启动/后台允许；Android 13+ 通知权限可以拒绝，拒绝后常驻保活仍运行但通知不可见，且不阻塞向导后续步骤。「全部应用加入（推荐）」只针对当前 MAIN/LAUNCHER 可启动应用并统一设为「仅识别」（不会包含未安装或当前不可见的应用）；「我来选择」内嵌列表与「应用」页共用同一白名单。完成页的「去开启」只跳转系统无障碍设置；无障碍未开启、未选择应用、常驻通知关闭等未完成项会以中性色列出提示，但不会阻止点击「开始使用」完成向导。「重新运行设置向导」保留现有设置、白名单、记录与统计，若未完成即退出，下次启动仍会进入向导。老用户自动迁移仅针对已有 `consentAccepted == true` 的安装；曾点“暂不开启，先看看”但从未同意过的用户会进入向导完成一次设置。已完成向导后披露版本更新视为继续同意并静默刷新同意版本，重大变更仍通过更新说明告知，用户可随时在设置中撤回同意。
 
 ---
 
 ## 13. 测试覆盖概览（JVM 单元测试 + Robolectric Compose UI 测试）
 
-`app/src/test` 共 **235** 个测试（40 个测试类），全部在 JVM 上运行，不需要模拟器或真机（Robolectric 4.14.1 + `androidx.compose.ui:ui-test-junit4` 驱动 Compose UI 测试、真实 `SkipCoordinator` 协调器集成测试、`ShadowToast` 提示集成测试与线程测试；设置备份/CSV/批量操作/按应用统计/保活/误触策略的纯函数与仓库原子写入测试同样在 JVM 上运行）：
+`app/src/test` 共 **258** 个测试（42 个测试类），全部在 JVM 上运行，不需要模拟器或真机（Robolectric 4.14.1 + `androidx.compose.ui:ui-test-junit4` 驱动 Compose UI 测试、真实 `SkipCoordinator` 协调器集成测试、`ShadowToast` 提示集成测试与线程测试；设置备份/CSV/批量操作/按应用统计/保活/误触策略的纯函数与仓库原子写入测试同样在 JVM 上运行）；v0.4.1 已连续 3 次全量无缓存运行通过：
 
 - `RuleEngineTest`（28）：强文本/数字变体命中与不过度匹配；弱文案默认不点；不可见/禁用/错误包名/全屏/越界/安全区域外不点；危险词只作用候选上下文，页面其他位置“立即下载”不误伤；敏感页面中止；同分多候选放弃；父节点出口合规/全屏祖先中止/手势兜底/越界；contentDescription、viewId、弱信号分值；**第 3 轮 F**：`extendedRealWorldSkipVariantsAreStrongText` 固定 22 个新增保守变体（`跳过此/本广告`、`跳过 开屏 广告`、`跳过广告（5s）`、`跳过 5s 广告`、`Skip Ad ›`、`Skip>`、`SKIP AD`、`SkipAd` 等）均以 `STRONG_TEXT` 85 分命中；`extendedVariantsDoNotOvermatchAmbiguousLabels` 固定 `跳过`、`Skip`、`Skip it`、`Skip > now`、`跳过广告。`、`跳过 0s/31s`、`跳过广告 0/31`、`跳过 100s 广告`、`跳过 广告领取` 等不匹配；**第 4 轮 B**：`customTextsAreWeakLiteralRulesMatchingTextAndDescription`（自定义文案以 `WEAK_TEXT` 50 分 / `WEAK_DESCRIPTION` 45 分命中，全角、大小写、连续空格/零宽字符归一化，`ruleId = custom-text-N` 不含原文，正则元字符 `()`/`*` 按字面量匹配，整串匹配不命中带尾随文字）；`customTextMatchesClickableParentOutletAtWeakThreshold`（可点击父节点 40 分命中，仅手势 35 分不命中）；`customTextsDoNotBypassSafetyGatesAndRemainWeakGated`（危害描述/子节点危险词/危险词文案、安全区域、全屏、不可见仍否决；`isWeak=true` 走 `WEAK_NEEDS_PREVIEW → AUTO_CLICK` 门控；不开启“跳过/关闭/×”；空列表不改 `minScore/allowWeakText`）；`customTextsDoNotMatchOtherAppsUsingBaseRules`（基础规则与其他包不命中自定义文案）；**第 7 轮 A/B/C/D**：`multipleSafeRegionsAllowTopRightAndBottomRightOnly`（右上/右下命中，左上/左下/中部拒绝并报告九宫格“左上/左下/中部”，右下父节点出口命中）、`gestureFallbackIsBlockedNearScreenEdgesAndBottomStrip`（底部 y>0.95 与左右 2% 边缘禁用手势但仍允许节点点击，范围内手势仍可用）、`rejectedSkipLikeNodesReportPrivacySafeNearMissGates`（OUTSIDE_REGION/TOO_LARGE/TOO_SMALL/DANGEROUS_CONTEXT/WEAK_TEXT_DISABLED 门槛与候选类型、九宫格 9 个命名、不可见/禁用/包名不符门槛、无点击父节点不报弱文案）、`userWeakTextSwitchOnlyWidensLabelAdmissionAndKeepsGates`（开启弱文案：跳过/关闭/× 50 分命中、父节点 40 分命中、手势 35 不命中，区域/尺寸/可见/危险词仍否决，需 `WEAK_NEEDS_PREVIEW`，关闭不改变规则，规则包覆盖不受影响）、`separatorCountdownAndArrowSkipVariantsAreStrongText`（`跳过•5s`/`跳过 | 5`/`跳过｜5秒`/`跳过·3s`/`跳过›`/`跳过广告 →` 等文本与描述命中，`跳过•0s/31s`、`跳过•5s 广告`、`跳过>现在`、`跳过 3 >`、`跳过广告，立即进入` 等不匹配）。
 - `SessionTrackerTest`（29）：
@@ -638,11 +691,11 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
   - A8 流程：`ACTION_CLICK=false → 重扫稳定 → 恰好一次手势`；重扫不稳定 → 放弃且不标记手势。
 - `RulePackValidatorTest`（11）：随包 `rules.json` 合法且只含 `com.example.fixture` 覆盖；回退规则保守；非法 JSON/空/超大/未知字段；schemaVersion、版本格式、数值范围、安全区域、正则合法性/长度/无界通配/数量、词表、App 覆盖校验；合并后保留全局危险词；**第 7 轮 A**：`safeRegionsListIsValidatedAndLegacyFieldIsCompatible`（随包默认两个区域；仅旧字段 `safeRegion` 作为单元素兼容；二者并存以 `safeRegions` 为准；空列表/超过 8 个/越界/反向/过小/缺失均拒绝；应用覆盖列表校验；回退规则也含两个区域）。
 - `RecordsRepositoryTest`（8）：`todayVerified/totalVerified` 在新增 `CLICK_VERIFIED_GONE`、从其他状态升级时计数且重复更新不重复计数、`NO_MATCH` 不计入、`clearAll` 归零；跨天重置当日计数；解析旧数据时过滤早于 2020-01-01 的时间戳并保留边界及有效记录；**1.4**：模拟进程重启（关闭旧 DataStore 后在同一文件重新打开）后已验证/识别计数与记录仍保留；写入 205 条并继续淘汰最旧记录时累计/当日计数只增不减（被淘汰记录的已验证计数仍保留在累计值中）；使用可控失败 DataStore 验证写入失败同一连续段只上报一次、成功写入后复位、新失败连续段再次上报；**第 8 轮 B**：`perAppStatsTrackAddUpgradeRevertDateFlipAndClear`（按应用：升级/新增 verified +1、重复升级不重复计数、`JUMP_REVERTED` 只增加 reverted 且不计识别次数/全局已跳过、日期翻转清零 today* 保留累计、`clearAll` 清空）、`perAppStatsSurviveEvictionAndRestartAndZeroStaleTodayOnRead`（淘汰 200 条记录不减按应用累计；新仓库在次日读取时 today* 为 0、累计保留）。
-- `SettingsRepositoryTest`（15）：**第 8 轮 C/D**：`keepAliveAndAccidentalJumpSettingsDefaultsAndPersistence`（常驻通知默认开启、误触保护默认关闭；写入后重新加载 DataStore 保持；写入失败返回 false 且状态不变）、披露版本 3 文案包含误触保护仅读取前台包名说明；**第 7 轮 C**：`allowWeakTextSettingPersistsAndEnablingResetsPreviewMarker`（默认 false；开启持久化并重置 `everMatchedInPreview`；重新加载保持；关闭保留预览标记；写入失败返回 false 且状态不变）；`DISCLOSURE_VERSION = 3` 生效判定（v2 及更早需重新同意）；旧版本同意视为需重新同意但保留白名单、自动点击与预览标记；重新同意/撤回同意；各写方法成功返回 true 并更新状态；披露文案说明默认桌面仅作离开信号且不读取桌面内容；**1.4**：写入失败时所有写方法返回 false 且内存状态保持上一次成功值，恢复后正常写入；引擎 `enqueueMarkPreviewMatched` 与 UI 并发修改 `autoClick` 时互不覆盖（`edit {}` 原子读改写 + 仓库写入互斥）；**第 3 轮 A**：`skipToastSettingDefaultsToTrueAndPersists` 验证默认开启、写入 false 后重新加载 DataStore 仍保持关闭；**第 4 轮 B**：`customTextsPersistPerAppRejectInvalidInputAndSurviveOtherEdits`（按应用分别保存/trims/归一化去重/空白、超长、控制字符拒绝/16 与 17 字符边界/5 条上限/其他设置写入保留文案/删除与未知删除/全部删除回到未设置/新增文案重置 `everMatchedInPreview`/重新加载 DataStore 持久化一致）；`customTextWriteFailureKeepsPreviousStateAndStoredValuesAreSanitizedOnLoad`（加载时裁剪、丢弃空/超长/控制字符/归一化重复并截断到 5 条；写入失败返回 `SaveFailed` 且内存状态不变，恢复后可增删）；**第 5 轮 A**：`importSettingsAppliesBackupAtomicallyResetsPreviewAndPreservesConsentAndRecords`（导入整体替换 `apps` 映射、总开关/提示开关生效、`everMatchedInPreview` 一律重置、`consentAccepted/consentVersion/consentAcceptedAtMs/serviceSetupAcknowledged` 保持、记录保持不变，手动构造 `SettingsBackupData` 也会重置标记）；`importSettingsWriteFailureKeepsPreviousState`（写入失败返回 false 且总开关/提示开关/白名单不变，恢复后导入成功）；**第 5 轮 C**：`batchOperationsSelectAllPreviewDisableAutoClickAndClearAtomically`（`selectAllForPreview` 一次写入选中列出的全部包并设为仅识别、保留自定义文案与预览标记、列表外应用不变；`disableAllAutoClick` 关闭所有已选择应用的自动点击但保留选择/预览标记/自定义文案；`clearAllSelections` 一次写入清空选择并保留预览标记/自定义文案）；`batchOperationWriteFailureReturnsFalseAndKeepsPreviousState`（写入失败三个批量方法均返回 false 且状态完全不变，恢复后生效）。
+- `SettingsRepositoryTest`（20）：**第 9 轮 A**：`newInstallStartsWithSetupIncompleteAndCompletionPersists`（全新安装 `setupCompleted=false`、仅同意不完成向导、`setSetupCompleted(true)` 同时持久化标记与旧引导确认并静默补齐同意版本、冷重启仍为 true）、`legacyConsentUserIsMigratedToSetupCompletedAndConsentVersionIsSilentlyRefreshed`（旧版已同意且版本落后用户首次启动自动写 `setup_completed=true`、静默刷新 `consent_version=3`、保留白名单/自动点击/同意时间，DataStore 持久化且再次冷启动一致）、`legacyUserWhoNeverAcceptedRemainsSetupIncompleteAndCanBePrompted`（从未同意过的老用户不会被迁移为已完成）、`setSetupCompletedFalseKeepsWhitelistAndCurrentConsentForRerunWizard`（重新运行向导保留白名单与当前同意）、`setAllSelectedAutoClickUpdatesOnlySelectedAppsAtomically`（仅修改已选应用 `autoClick` 且一次原子写入、保留自定义文案/预览标记/未选应用、失败返回 false 且状态不变）；`outdatedConsentRequiresReconsentWhileKeepingWhitelistAndConfigs` 明确仅在 `setup_completed=false` 且同意版本落后时要求重新同意；`consentEffectiveOnlyForCurrentDisclosureVersion` 补充完成向导后沿用同意的三参判定；**第 8 轮 C/D**：`keepAliveAndAccidentalJumpSettingsDefaultsAndPersistence`（常驻通知默认开启、误触保护默认关闭；写入后重新加载 DataStore 保持；写入失败返回 false 且状态不变）、披露版本 3 文案包含误触保护仅读取前台包名说明；**第 7 轮 C**：`allowWeakTextSettingPersistsAndEnablingResetsPreviewMarker`（默认 false；开启持久化并重置 `everMatchedInPreview`；重新加载保持；关闭保留预览标记；写入失败返回 false 且状态不变）；`DISCLOSURE_VERSION = 3` 生效判定（v2 及更早需重新同意）；旧版本同意视为需重新同意但保留白名单、自动点击与预览标记；重新同意/撤回同意；各写方法成功返回 true 并更新状态；披露文案说明默认桌面仅作离开信号且不读取桌面内容；**1.4**：写入失败时所有写方法返回 false 且内存状态保持上一次成功值，恢复后正常写入；引擎 `enqueueMarkPreviewMatched` 与 UI 并发修改 `autoClick` 时互不覆盖（`edit {}` 原子读改写 + 仓库写入互斥）；**第 3 轮 A**：`skipToastSettingDefaultsToTrueAndPersists` 验证默认开启、写入 false 后重新加载 DataStore 仍保持关闭；**第 4 轮 B**：`customTextsPersistPerAppRejectInvalidInputAndSurviveOtherEdits`（按应用分别保存/trims/归一化去重/空白、超长、控制字符拒绝/16 与 17 字符边界/5 条上限/其他设置写入保留文案/删除与未知删除/全部删除回到未设置/新增文案重置 `everMatchedInPreview`/重新加载 DataStore 持久化一致）；`customTextWriteFailureKeepsPreviousStateAndStoredValuesAreSanitizedOnLoad`（加载时裁剪、丢弃空/超长/控制字符/归一化重复并截断到 5 条；写入失败返回 `SaveFailed` 且内存状态不变，恢复后可增删）；**第 5 轮 A**：`importSettingsAppliesBackupAtomicallyResetsPreviewAndPreservesConsentAndRecords`（导入整体替换 `apps` 映射、总开关/提示开关生效、`everMatchedInPreview` 一律重置、`consentAccepted/consentVersion/consentAcceptedAtMs/serviceSetupAcknowledged` 保持、记录保持不变，手动构造 `SettingsBackupData` 也会重置标记）；`importSettingsWriteFailureKeepsPreviousState`（写入失败返回 false 且总开关/提示开关/白名单不变，恢复后导入成功）；**第 5 轮 C**：`batchOperationsSelectAllPreviewDisableAutoClickAndClearAtomically`（`selectAllForPreview` 一次写入选中列出的全部包并设为仅识别、保留自定义文案与预览标记、列表外应用不变；`disableAllAutoClick` 关闭所有已选择应用的自动点击但保留选择/预览标记/自定义文案；`clearAllSelections` 一次写入清空选择并保留预览标记/自定义文案）；`batchOperationWriteFailureReturnsFalseAndKeepsPreviousState`（写入失败三个批量方法均返回 false 且状态完全不变，恢复后生效）。
 - `SettingsBackupTest`（7，第 5 轮 A）：**第 7 轮 C**：`allowWeakTextIsExportedImportedAndOptionalForOlderBackups`（导出包含 `allowWeakText` 并往返恢复、旧备份缺省为 false、非布尔类型与未知字段拒绝）；`toJson` → `parse` 往返一致且包含 format/version/masterEnabled/skipToastEnabled/apps 全部字段，JSON 不含 consent/ruleVersion/records/onboarding；`everMatchedInPreview` 无论文件值为何导入后均为 false；空 apps 合法且未安装（已卸载）包保留、自定义文案 trim；非法/空白/非对象 JSON、尾部多余内容（合法 JSON 后追加 `{}`）、错 format、错 version（2/0/字符串 "1"/小数 1.0/负数 -1）、缺失字段、未知顶层/应用字段、字符串冒充布尔/数字、apps 非对象、null 条目、customTexts 非数组、非法包名、超过 500 个应用、超过 256KB 全部返回 `Invalid`；自定义文案超过 5 条、17 字符、换行/制表控制字符、空白、空串、纯零宽字符、完全重复与归一化重复（全角/多空格）全部拒绝，恰好 5 条且含 16 字符的边界组合接受；导入时可选的前导 UTF-8 BOM 被容忍；导出文件名 `SplashSkipper-settings-YYYYMMDD.json`。
 - `CustomTextRulesTest`（4）：trim 与 1–16 字符边界、空白/控制字符/纯零宽字符拒绝；归一化重复（全角/大小写/多空格）拒绝与“折叠但不删除空白”区分；5 条上限与 `sanitizeStored` 截断；删除与 `sanitizeStored` 保序丢非法项。
 - `ClickExecutorTest`（1，Robolectric）：**1.2** 验证 `ClickExecutor.execute` 从调用线程跳转到传入的 Handler looper 线程（模拟引擎线程）并在该线程回调，证明执行与手势回调不再绑定主线程。
-- `SkipCoordinatorTest`（18，Robolectric 真实协调器集成测试，注入假 `CoordinatorGateway` 与假 `ClickRunner`/可控时间源）：**第 8 轮 D**：`accidentalJumpGuardRevertsLandingPageAndRecordsJumpReverted`（开启误触保护后模拟 root 从目标应用切到 `com.android.chrome`：假 Gateway 断言调用 BACK 一次、写入 `JUMP_REVERTED`（packageName=源应用、targetPackage=浏览器、reasonCode=null）、源应用 perAppStats `todayReverted/totalReverted +1`、不产出点击请求且后续不再按 BACK）、`accidentalJumpGuardIsOffByDefaultAndDoesNotPressBack`（默认关闭时不调 BACK、不写 `JUMP_REVERTED` 与按应用统计）；**第 7 轮 B/C**：`everyNearMissGateMapsToItsPersistedDiagnosticReasonCode`（每个门槛映射到对应原因码，不可见/禁用/包名不符返回 null 不落库）、`nearMissDiagnosticIsWrittenOnceOnTimeoutWithoutScreenText`（弱文案“跳过”在默认规则下不点击；超时后只写一条 `NO_MATCH(WEAK_TEXT_SEEN)`，候选类型 `WEAK_TEXT`、区域“右上”，任何字段都不含按钮文字）、`nearMissDiagnosticIsSkippedWhenRealCandidateIsHandledLater`（近距未命中后同会话出现强按钮并点击，只写 `CLICK_DISPATCHED` 不写诊断）、`plainTimeoutWithoutNearMissStaysSilent`（无近距未命中的普通超时静默）、`multipleNearMissesInOneSessionWriteSingleHighestPriorityRecord`（同会话多个近距未命中只写优先级最高的一条：区域外强文本“跳过广告”左上优先于弱文案）、`appAllowWeakTextNeedsOnePreviewMatchThenClicksBareSkipLabel`（开启应用级弱文案后只写“跳过”首次 `MATCH_ONLY(WEAK_RULE_NEEDS_PREVIEW)` 不点击，预览确认后下一次会话以 `WEAK_TEXT` 50 分自动点击）、`appAllowWeakTextOffDoesNotMatchBareSkipLabel`（关闭时不命中、不点击，超时只写 `WEAK_TEXT_SEEN` 诊断）；
+- `SkipCoordinatorTest`（18，Robolectric 真实协调器集成测试，注入假 `CoordinatorGateway` 与假 `ClickRunner`/可控时间源）：**第 9 轮 B**：新增确定性等待辅助 `awaitEngineIdle`（通过 `onPackageStateChanged` 的 `applied` 计数器建立引擎 Handler 屏障，确保扫描/点击结果消息及其延迟重扫/复核登记完成后再推进暂停时钟）与 `awaitClickRequests`（在 10 秒真实上限内小步推进 `ShadowSystemClock` 并重发内容变化事件，释放节流重扫）；`nearMissDiagnosticIsSkippedWhenRealCandidateIsHandledLater` 在首次弱扫描后先建立屏障再推进 200ms 并切换强候选，其余 6 处“等待点击请求”断言以及近距诊断、超时静默、误触回弹等推进时钟/断言静默的用例均改用屏障与确定性等待，消除全量无缓存运行时的偶发超时；**第 8 轮 D**：`accidentalJumpGuardRevertsLandingPageAndRecordsJumpReverted`（开启误触保护后模拟 root 从目标应用切到 `com.android.chrome`：假 Gateway 断言调用 BACK 一次、写入 `JUMP_REVERTED`（packageName=源应用、targetPackage=浏览器、reasonCode=null）、源应用 perAppStats `todayReverted/totalReverted +1`、不产出点击请求且后续不再按 BACK）、`accidentalJumpGuardIsOffByDefaultAndDoesNotPressBack`（默认关闭时不调 BACK、不写 `JUMP_REVERTED` 与按应用统计）；**第 7 轮 B/C**：`everyNearMissGateMapsToItsPersistedDiagnosticReasonCode`（每个门槛映射到对应原因码，不可见/禁用/包名不符返回 null 不落库）、`nearMissDiagnosticIsWrittenOnceOnTimeoutWithoutScreenText`（弱文案“跳过”在默认规则下不点击；超时后只写一条 `NO_MATCH(WEAK_TEXT_SEEN)`，候选类型 `WEAK_TEXT`、区域“右上”，任何字段都不含按钮文字）、`nearMissDiagnosticIsSkippedWhenRealCandidateIsHandledLater`（近距未命中后同会话出现强按钮并点击，只写 `CLICK_DISPATCHED` 不写诊断）、`plainTimeoutWithoutNearMissStaysSilent`（无近距未命中的普通超时静默）、`multipleNearMissesInOneSessionWriteSingleHighestPriorityRecord`（同会话多个近距未命中只写优先级最高的一条：区域外强文本“跳过广告”左上优先于弱文案）、`appAllowWeakTextNeedsOnePreviewMatchThenClicksBareSkipLabel`（开启应用级弱文案后只写“跳过”首次 `MATCH_ONLY(WEAK_RULE_NEEDS_PREVIEW)` 不点击，预览确认后下一次会话以 `WEAK_TEXT` 50 分自动点击）、`appAllowWeakTextOffDoesNotMatchBareSkipLabel`（关闭时不命中、不点击，超时只写 `WEAK_TEXT_SEEN` 诊断）；
   - **1.1** 回调永不到达：点击请求发出后安排 250ms 看门狗，推进时钟后写入唯一一条 `CLICK_FAILED(CLICK_RESULT_UNKNOWN)`（含包名、规则 ID、候选类型、墙上时钟时间戳）；随后推进 5 秒冷却并回到桌面再打开目标应用，第二个会话可正常扫描并完成 `CLICK_DISPATCHED` 点击（记录总数 2，不重复）；
   - **1.3** `PendingArm` 600ms 窗口到期静默（无点击、无记录），root 就绪后同包内容变更事件经 `tryArmFromContent` 重新布防并完成点击；
   - **1.3** 连续桌面窗口事件不读取 `rootInActiveWindow`、不调用扫描/提取、不写记录；
@@ -662,6 +715,8 @@ Android 15/16 的增强确认模式流程类似。若设备开启了“高级保
 - `KeepAlivePolicyTest`（3）：`KeepAlivePolicy.shouldRun` 四条件与 `flagsEnabled/shouldStartAtBoot/shouldRestartOnTaskRemoved`；`BootReceiverPolicy.decide` 全部分支（未同意/总开关关/通知开关关→NONE、无障碍启用→START_KEEP_ALIVE、未启用且通知已授予→NOTIFY_NOT_RUNNING、未授予→NONE）；`NotificationUpdateThrottle` 至少 1 秒节流。
 - `KeepAliveServiceManifestTest`（2，Robolectric，第 8 轮 C）：`KeepAliveService` 未导出且 `foregroundServiceType=specialUse`、`BootReceiver` 导出并监听 `BOOT_COMPLETED`；运行通知标题“清屏运行中 · 今日已拦截 5 次”含 1 个“暂停”动作与 contentIntent，未运行通知标题“清屏未运行，点此重新开启”。
 - `KeepAliveSettingsUiTest`（3，Compose UI / Robolectric，第 8 轮 C/D）：设置页显示「开机自启与保活」清单（常驻通知开关默认开、电池优化未忽略及按钮、自启动管理无法可靠检测及去设置、开机自启说明），点击开关/按钮触发回调；电池已忽略与通知权限未授权文案；「误触保护」开关“开屏期间自动退出误触跳转（实验）”默认关并可切换。
+- `SetupWizardLogicTest`（6，第 9 轮 A）：`setupStartRoute` 在 `setupCompleted=false/true` 时分别返回 `setup`/`main_home`；`setupStepLabel` 生成「第 1 / 6 步」…「第 6 / 6 步」并夹取越界输入；`setupSelectedMode`/`setupAllSelectedAutoClick` 只统计已选应用（未选自动点击项忽略、混合模式视为仅识别）；服务四态短标签；`buildSetupSummary` 汇总已选数量/模式/服务/保活（通知关、电池已忽略、未忽略可选）及未开启/已授权未运行需提示、确认中不提示；`CONSENT_VERSION_NOTE` 说明静默更新与重大变更通过更新说明告知。
+- `SetupWizardUiTest`（12，Compose UI / Robolectric，第 9 轮 A）：欢迎页品牌文案与进度点「第 1 / 6 步」及“开始设置”；同意步骤复用披露全文、必须勾选才启用下一步、写入成功后才进入服务步骤并可返回保留勾选；同意写入失败留在本步显示“保存失败，请重试”且不前进；已同意用户重跑向导默认勾选且不重复写入；服务步骤显示未授权/受限设置引导/应用信息页入口且未开启可跳过、返回后已连接显示“正在运行”；应用与模式步骤「全部应用加入（推荐）」、内嵌选择列表逐项勾选与已选数量、「自动点击」确认弹窗文案（取消不写入、确认回调一次、切回仅识别回调 false）、未选应用时不弹窗；保活与更多选项步骤的通知权限拒绝说明、常驻通知开关、电池优化/自启动按钮与刷新、默认折叠的更多选项内 Toast 默认开/误触保护默认关开关与磁贴说明、可跳过进入完成页；完成页 `img_mascot`、「一切就绪」、已选数/模式/服务/保活汇总、无障碍未开启与未选择应用/通知关闭的中性色待办卡片及「去开启」回调、「开始使用」按顺序先持久化后回调完成；完成写入失败显示重试并留在完成页、重试成功后结束；设置页「关于清屏」卡片「重新运行设置向导」按钮触发回调并展示保留设置说明。
 - `AccidentalJumpPolicyTest`（4，第 8 轮 D）：浏览器/应用商店/购物/短视频落地页返回 true；目标应用/本应用/默认桌面/`com.android.systemui`/常见与自定义输入法/null/未知包返回 false；启动窗口边界（含 `launchWindowMs` 恰好等于）；`SessionTracker.markJumpRevertAttempted` 每会话仅一次、计入动作预算并使后续扫描被拒绝、冷却后新会话可再次使用。
 - `RecordSummaryTest`（2）：乱序记录按包名取最新一条；`appLastRecordSummary` 覆盖今天（`今天 HH:mm`）、昨天、更早日期（`M月d日`）、各结果/原因中文映射与无记录“尚未记录”；第 7 轮补充近距未命中诊断摘要（含九宫格位置“（位置：右下）”与弱文案提示）。
 - `RecordFactoryTest`（3）：记录时间戳来自注入的墙上时钟而非单调时钟；默认工厂使用 `System.currentTimeMillis()` 且落在当前时间附近；每次调用重新读取时钟与 ID。

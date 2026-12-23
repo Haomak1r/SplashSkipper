@@ -61,6 +61,7 @@ import com.example.splashskipper.service.ServiceStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.example.splashskipper.service.computeServiceStatus
+import com.example.splashskipper.ui.CONSENT_VERSION_NOTE
 import com.example.splashskipper.ui.DISCLOSURE_SECTIONS
 import com.example.splashskipper.ui.UiState
 import com.example.splashskipper.ui.components.IconBadge
@@ -286,6 +287,12 @@ fun DisclosureScreen(
                         )
                     }
                 }
+                Text(
+                    text = CONSENT_VERSION_NOTE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)
+                )
                 Spacer(Modifier.height(2.dp))
                 Surface(
                     color = scheme.surface,

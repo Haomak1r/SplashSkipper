@@ -55,6 +55,12 @@ class SettingsRepositoryTest {
         assertFalse(isConsentEffective(storedAccepted = true, storedVersion = 2))
         assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 3))
         assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 4))
+        // Completed setup keeps its consent across version bumps (silently refreshed); a user who
+        // never completed the wizard and never accepted is never consenting.
+        assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 1, setupCompleted = true))
+        assertFalse(isConsentEffective(storedAccepted = false, storedVersion = 3, setupCompleted = true))
+        assertFalse(isConsentEffective(storedAccepted = true, storedVersion = 2, setupCompleted = false))
+        assertTrue(isConsentEffective(storedAccepted = true, storedVersion = 3, setupCompleted = false))
     }
 
     @Test
@@ -78,6 +84,9 @@ class SettingsRepositoryTest {
             prefs[longPreferencesKey("consent_accepted_at_ms")] = 123L
             prefs[booleanPreferencesKey("master_enabled")] = true
             prefs[booleanPreferencesKey("onboarding_dismissed")] = true
+            // Explicitly never completed the setup wizard: only this state requires re-consent
+            // when the stored disclosure version is outdated (round 9 A).
+            prefs[booleanPreferencesKey("setup_completed")] = false
             prefs[stringPreferencesKey("app_configs")] =
                 """{"apps":{"com.example.a":{"selected":true,"autoClick":true,"everMatchedInPreview":true},"com.example.b":{"selected":false}}}"""
         }
@@ -108,6 +117,167 @@ class SettingsRepositoryTest {
         assertFalse(withdrawn.masterEnabled)
         assertFalse(withdrawn.consentOutdated)
         assertEquals(setOf("com.example.a"), withdrawn.whitelist)
+    }
+
+    // ---------------------------------------------------------------- Round 9 A setup wizard state
+
+    @Test
+    fun newInstallStartsWithSetupIncompleteAndCompletionPersists() = runBlocking {
+        val store = FakeDataStore()
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+        assertFalse("fresh installs must start in the setup wizard", repo.state.value.setupCompleted)
+        assertFalse(repo.state.value.consentAccepted)
+        assertFalse(repo.state.value.consentOutdated)
+
+        assertTrue(repo.acceptConsent(DISCLOSURE_VERSION, 100L))
+        val accepted = withTimeout(10_000L) { repo.state.first { it.consentAccepted } }
+        assertFalse("consent alone does not complete the wizard", accepted.setupCompleted)
+
+        assertTrue(repo.setSetupCompleted(true))
+        val done = withTimeout(10_000L) { repo.state.first { it.setupCompleted } }
+        assertTrue(done.setupCompleted)
+        assertTrue(done.consentAccepted)
+        assertEquals(DISCLOSURE_VERSION, done.consentVersion)
+        assertTrue(done.onboardingDismissed)
+        assertTrue(done.serviceSetupAcknowledged)
+        assertTrue(done.masterEnabled)
+        assertFalse(done.consentOutdated)
+
+        // A cold restart reads the persisted flag and opens straight to the home route.
+        val reloaded = SettingsRepository(store, scope)
+        withTimeout(10_000L) { reloaded.loaded.first { it } }
+        assertTrue(reloaded.state.value.setupCompleted)
+        assertTrue(reloaded.state.value.consentAccepted)
+        assertTrue(store.data.first()[booleanPreferencesKey("setup_completed")] == true)
+    }
+
+    @Test
+    fun legacyConsentUserIsMigratedToSetupCompletedAndConsentVersionIsSilentlyRefreshed() = runBlocking {
+        val store = FakeDataStore()
+        store.edit { prefs ->
+            prefs[booleanPreferencesKey("consent_accepted")] = true
+            prefs[intPreferencesKey("consent_version")] = 1
+            prefs[longPreferencesKey("consent_accepted_at_ms")] = 123L
+            prefs[booleanPreferencesKey("master_enabled")] = true
+            prefs[stringPreferencesKey("app_configs")] =
+                """{"apps":{"com.example.a":{"selected":true,"autoClick":true,"everMatchedInPreview":true}}}"""
+        }
+        val repo = SettingsRepository(store, scope)
+        val loaded = withTimeout(10_000L) { repo.state.first { it.setupCompleted } }
+        assertTrue("legacy accepted users must not see the wizard", loaded.setupCompleted)
+        assertTrue(loaded.consentAccepted)
+        assertEquals("outdated stored version is refreshed silently", DISCLOSURE_VERSION, loaded.consentVersion)
+        assertFalse(loaded.consentOutdated)
+        assertEquals(123L, loaded.consentAcceptedAtMs)
+        assertTrue(loaded.masterEnabled)
+        assertEquals(setOf("com.example.a"), loaded.whitelist)
+        assertTrue(loaded.configOf("com.example.a").autoClick)
+
+        // The migration is persisted, not only in memory.
+        val persisted = store.data.first()
+        assertEquals(true, persisted[booleanPreferencesKey("setup_completed")])
+        assertEquals(DISCLOSURE_VERSION, persisted[intPreferencesKey("consent_version")])
+
+        // A second cold start keeps the migrated state without requiring re-consent.
+        val reloaded = SettingsRepository(FakeDataStore(persisted), scope)
+        withTimeout(10_000L) { reloaded.loaded.first { it } }
+        assertTrue(reloaded.state.value.setupCompleted)
+        assertTrue(reloaded.state.value.consentAccepted)
+        assertEquals(DISCLOSURE_VERSION, reloaded.state.value.consentVersion)
+    }
+
+    @Test
+    fun legacyUserWhoNeverAcceptedRemainsSetupIncompleteAndCanBePrompted() = runBlocking {
+        val store = FakeDataStore()
+        store.edit { prefs ->
+            prefs[booleanPreferencesKey("consent_accepted")] = false
+            prefs[booleanPreferencesKey("onboarding_dismissed")] = true
+        }
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+        assertFalse(repo.state.value.setupCompleted)
+        assertFalse(repo.state.value.consentAccepted)
+        assertFalse(repo.state.value.consentOutdated)
+        assertEquals(false, store.data.first()[booleanPreferencesKey("setup_completed")])
+    }
+
+    @Test
+    fun setSetupCompletedFalseKeepsWhitelistAndCurrentConsentForRerunWizard() = runBlocking {
+        val store = FakeDataStore()
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+        assertTrue(repo.acceptConsent(DISCLOSURE_VERSION, 50L))
+        assertTrue(repo.setAppSelected("com.example.a", true))
+        assertTrue(repo.setAppAutoClick("com.example.a", true))
+        assertTrue(repo.setSetupCompleted(true))
+        withTimeout(10_000L) { repo.state.first { it.setupCompleted && it.configOf("com.example.a").autoClick } }
+
+        assertTrue(repo.setSetupCompleted(false))
+        val rerun = withTimeout(10_000L) { repo.state.first { !it.setupCompleted } }
+        assertFalse(rerun.setupCompleted)
+        assertEquals("rerun wizard keeps whitelist", setOf("com.example.a"), rerun.whitelist)
+        assertTrue(rerun.configOf("com.example.a").autoClick)
+        assertTrue("current-version consent stays effective while rerunning", rerun.consentAccepted)
+        assertEquals(DISCLOSURE_VERSION, rerun.consentVersion)
+        assertFalse(rerun.consentOutdated)
+    }
+
+    @Test
+    fun setAllSelectedAutoClickUpdatesOnlySelectedAppsAtomically() = runBlocking {
+        val store = FakeDataStore()
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+
+        assertTrue(repo.setAppSelected("com.example.a", true))
+        assertTrue(repo.setAppSelected("com.example.b", true))
+        assertTrue(repo.addAppCustomText("com.example.a", "免广告") is CustomTextUpdateResult.Updated)
+        assertTrue(repo.markPreviewMatched("com.example.a"))
+        // Unselected app with a custom text must stay untouched (selected=false, autoClick=false).
+        assertTrue(repo.addAppCustomText("com.example.c", "VIP") is CustomTextUpdateResult.Updated)
+        withTimeout(10_000L) { repo.state.first { it.configOf("com.example.a").everMatchedInPreview } }
+
+        val writesBeforeEnable = store.writeCount
+        assertTrue(repo.setAllSelectedAutoClick(true))
+        assertEquals("one atomic DataStore edit for all selected apps", writesBeforeEnable + 1, store.writeCount)
+        val enabled = repo.state.value
+        for (pkg in listOf("com.example.a", "com.example.b")) {
+            val cfg = enabled.configOf(pkg)
+            assertTrue("$pkg selected stays selected", cfg.selected)
+            assertTrue("$pkg autoClick enabled", cfg.autoClick)
+        }
+        assertEquals("only selected count", 2, enabled.selectedCount)
+        assertEquals(listOf("免广告"), enabled.configOf("com.example.a").customTexts)
+        assertTrue(enabled.configOf("com.example.a").everMatchedInPreview)
+        val c = enabled.configOf("com.example.c")
+        assertFalse(c.selected)
+        assertFalse(c.autoClick)
+        assertEquals(listOf("VIP"), c.customTexts)
+
+        val writesBeforeDisable = store.writeCount
+        assertTrue(repo.setAllSelectedAutoClick(false))
+        assertEquals(writesBeforeDisable + 1, store.writeCount)
+        val disabled = repo.state.value
+        for (pkg in listOf("com.example.a", "com.example.b")) {
+            assertTrue(disabled.configOf(pkg).selected)
+            assertFalse(disabled.configOf(pkg).autoClick)
+        }
+        assertTrue(disabled.configOf("com.example.a").everMatchedInPreview)
+        assertEquals(listOf("免广告"), disabled.configOf("com.example.a").customTexts)
+        assertEquals(listOf("VIP"), disabled.configOf("com.example.c").customTexts)
+
+        // Failure returns false and leaves in-memory state and write counter untouched.
+        assertTrue(repo.setAllSelectedAutoClick(true))
+        val beforeFailure = repo.state.value
+        store.failWrites = true
+        val writesBeforeFailure = store.writeCount
+        assertFalse(repo.setAllSelectedAutoClick(false))
+        assertEquals(writesBeforeFailure, store.writeCount)
+        assertEquals(beforeFailure, repo.state.value)
+        store.failWrites = false
+        assertTrue(repo.setAllSelectedAutoClick(false))
+        assertFalse(repo.state.value.configOf("com.example.a").autoClick)
+        assertTrue(repo.state.value.configOf("com.example.a").selected)
     }
 
     @Test

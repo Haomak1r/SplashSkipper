@@ -304,6 +304,20 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         launchWrite { container.settingsRepository.setServiceSetupAcknowledged(true) }
     }
 
+    /** Suspending wizard completion / restart write; returns false on storage failure. */
+    suspend fun setSetupCompleted(completed: Boolean): Boolean = try {
+        container.settingsRepository.setSetupCompleted(completed)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Wizard mode switch: sets autoClick for all currently selected apps in one atomic write. */
+    fun setAllSelectedAutoClick(autoClick: Boolean) {
+        launchWrite { container.settingsRepository.setAllSelectedAutoClick(autoClick) }
+    }
+
     fun setMasterEnabled(enabled: Boolean) {
         launchWrite { container.settingsRepository.setMasterEnabled(enabled) }
     }

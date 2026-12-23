@@ -62,13 +62,65 @@ class SkipCoordinatorTest {
         ServiceRuntime.setFilterApplyFailed(false)
     }
 
-    private fun waitUntil(timeoutMs: Long = 6_000L, description: String = "condition", condition: () -> Boolean) {
+    private fun waitUntil(timeoutMs: Long = 10_000L, description: String = "condition", condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(10L)
         }
         fail("Timed out after ${timeoutMs}ms waiting for: $description")
+    }
+
+    /**
+     * Deterministic engine-handler barrier. `handlePackageStateChanged` is queued behind every
+     * message already posted to the single-threaded engine loop and applies service info through
+     * [FakeGateway.updateEventPackages], so observing `gateway.applied.size` grow proves the
+     * preceding scan / click-outcome / arm handler finished (including any delayed rescan or
+     * verification it scheduled). Always call this before advancing Robolectric's paused clock;
+     * otherwise a delayed message registered after the single clock advance would stay in the
+     * future and the wait below would time out under load (round 9 B).
+     */
+    private fun awaitEngineIdle(gateway: FakeGateway, c: SkipCoordinator) {
+        val before = gateway.applied.size
+        c.onPackageStateChanged()
+        waitUntil(description = "engine handler barrier") { gateway.applied.size > before }
+    }
+
+    /**
+     * Deterministically waits for the Nth click request. In addition to the real-time deadline it
+     * pumps the paused Robolectric clock in small steps and re-sends a content-changed event for
+     * [target], so a throttled rescan is released even if its delayed message was registered
+     * against a clock value that drifted from the injected TimeSource. Replaces bare
+     * `waitUntil { runner.requests.size == ... }` assertions (round 9 B).
+     */
+    private fun awaitClickRequests(
+        runner: FakeClickRunner,
+        expected: Int,
+        target: String,
+        description: String,
+        timeoutMs: Long = 10_000L,
+        stepMs: Long = 50L,
+        maxPumpMs: Long = 2_000L
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var pumpedMs = 0L
+        var lastPumpAt = 0L
+        while (System.currentTimeMillis() < deadline) {
+            if (runner.requests.size >= expected) return
+            val wallNow = System.currentTimeMillis()
+            if (pumpedMs < maxPumpMs && wallNow - lastPumpAt >= 10L) {
+                nowRef.addAndGet(stepMs)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(stepMs))
+                sendContent(target)
+                pumpedMs += stepMs
+                lastPumpAt = wallNow
+            }
+            Thread.sleep(5L)
+        }
+        fail(
+            "Timed out after ${timeoutMs}ms waiting for $description " +
+                "(expected $expected requests, got ${runner.requests.size})"
+        )
     }
 
     private fun settingsFor(vararg packages: String): AppSettings = AppSettings(
@@ -202,7 +254,7 @@ class SkipCoordinatorTest {
         gateway.rootPkg = target
         gateway.scan = rootedScan()
         sendWindow(target, "SplashActivity")
-        waitUntil(description = "first click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "first click request")
         assertEquals(target, runner.requests[0].packageName)
         assertEquals(false, runner.requests[0].gestureOnly)
 
@@ -241,7 +293,7 @@ class SkipCoordinatorTest {
         }
         sendWindow(launcher, "LauncherActivity")
         sendWindow(target, "SplashActivity")
-        waitUntil(description = "second session click request") { runner.requests.size == 2 }
+        awaitClickRequests(runner, 2, target, "second session click request")
         assertEquals(target, runner.requests[1].packageName)
 
         waitUntil(description = "second click dispatched record") {
@@ -288,7 +340,7 @@ class SkipCoordinatorTest {
         gateway.rootPkg = target
         gateway.scan = rootedScan()
         sendContent(target)
-        waitUntil(description = "content rearm click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "content rearm click request")
         waitUntil(description = "click dispatched record") {
             container!!.recordsRepository.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
         }
@@ -413,13 +465,16 @@ class SkipCoordinatorTest {
         gateway.rootPkg = target
         gateway.scan = rootedScan()
         sendWindow(target, "SplashActivity")
-        waitUntil(description = "click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "click request")
         val repo = container!!.recordsRepository
         waitUntil(description = "CLICK_DISPATCHED record") {
             repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
         }
         idleMainLooper()
         assertEquals("CLICK_DISPATCHED alone must not toast", 0, ShadowToast.shownToastCount())
+        // The record is written before scheduleVerification() runs in the same handler message;
+        // fence the engine loop so the delayed verification is registered before advancing time.
+        awaitEngineIdle(gateway, c)
 
         // Verification runs 600ms after dispatch; the page now has no skip button anymore.
         val gone = buildSnapshot(target, includeButton = false)
@@ -516,7 +571,7 @@ class SkipCoordinatorTest {
         nowRef.addAndGet(901L) // pass the 800ms non-click re-entry debounce
         sendWindow(launcher, "LauncherActivity")
         sendWindow(target, "SplashActivity")
-        waitUntil(description = "custom weak rule click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "custom weak rule click request")
         val request = runner.requests[0]
         assertEquals(target, request.packageName)
         assertEquals("custom-text-1", request.candidate.ruleId)
@@ -604,7 +659,7 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "first scan evaluated") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(150L)
+        awaitEngineIdle(gateway, c)
         assertTrue("weak label must not click with global rules", runner.requests.isEmpty())
         assertTrue("diagnostic is deferred until the session ends", container!!.recordsRepository.state.value.records.isEmpty())
 
@@ -614,7 +669,7 @@ class SkipCoordinatorTest {
         waitUntil(description = "WEAK_TEXT_SEEN diagnostic record") {
             repo.state.value.records.any { it.result == RecordResult.NO_MATCH && it.reasonCode == ReasonCodes.WEAK_TEXT_SEEN }
         }
-        Thread.sleep(150L)
+        awaitEngineIdle(gateway, c)
         val records = repo.state.value.records
         assertEquals(1, records.size)
         val record = records.single()
@@ -652,23 +707,27 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "near-miss scan") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(150L)
+        // Fence the engine loop first: the first weak scan must finish evaluating and register its
+        // throttled rescan before the paused clock is advanced (otherwise the rescan is scheduled
+        // against the already-advanced clock and this test used to time out under load).
+        awaitEngineIdle(gateway, c)
         assertTrue(runner.requests.isEmpty())
 
         // The real strong skip button appears later in the same session (past the 150ms scan throttle).
         nowRef.addAndGet(200L)
-        ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
         gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过广告"))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
         sendContent(target)
-        waitUntil(description = "strong candidate click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "strong candidate click request")
         val repo = container!!.recordsRepository
         waitUntil(description = "CLICK_DISPATCHED record") {
             repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
         }
+        awaitEngineIdle(gateway, c)
         // Advance well past the launch window: no diagnostic record is added.
         nowRef.addAndGet(8_000L)
         ShadowSystemClock.advanceBy(Duration.ofMillis(8_100L))
-        Thread.sleep(250L)
+        awaitEngineIdle(gateway, c)
         val records = repo.state.value.records
         assertEquals(1, records.size)
         assertEquals(RecordResult.CLICK_DISPATCHED, records.single().result)
@@ -688,9 +747,10 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
+        awaitEngineIdle(gateway, c)
         nowRef.addAndGet(7_005L)
         ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
-        Thread.sleep(300L)
+        awaitEngineIdle(gateway, c)
         assertTrue(container!!.recordsRepository.state.value.records.isEmpty())
     }
 
@@ -714,14 +774,14 @@ class SkipCoordinatorTest {
         )
         sendWindow(target, "SplashActivity")
         waitUntil(description = "scan evaluated") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(120L)
+        awaitEngineIdle(gateway, c)
         nowRef.addAndGet(7_005L)
         ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
         val repo = container!!.recordsRepository
         waitUntil(description = "diagnostic record") {
             repo.state.value.records.any { it.result == RecordResult.NO_MATCH }
         }
-        Thread.sleep(200L)
+        awaitEngineIdle(gateway, c)
         val records = repo.state.value.records
         assertEquals(1, records.size)
         val record = records.single()
@@ -787,7 +847,7 @@ class SkipCoordinatorTest {
         nowRef.addAndGet(901L)
         sendWindow(launcher, "LauncherActivity")
         sendWindow(target, "SplashActivity")
-        waitUntil(description = "weak click request") { runner.requests.size == 1 }
+        awaitClickRequests(runner, 1, target, "weak click request")
         val request = runner.requests[0]
         assertEquals("WEAK_TEXT", request.candidate.candidateType.name)
         assertTrue(request.candidate.isWeak)
@@ -824,7 +884,7 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "scan evaluated") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(200L)
+        awaitEngineIdle(gateway, c)
         assertTrue("bare 跳过 must not match when weak switch is off", runner.requests.isEmpty())
 
         // Session end records only the privacy-safe weak-text diagnostic, never a click.
@@ -834,6 +894,7 @@ class SkipCoordinatorTest {
         waitUntil(description = "WEAK_TEXT_SEEN diagnostic") {
             repo.state.value.records.any { it.reasonCode == ReasonCodes.WEAK_TEXT_SEEN }
         }
+        awaitEngineIdle(gateway, c)
         assertTrue(repo.state.value.records.none { it.result == RecordResult.CLICK_DISPATCHED })
         assertTrue(runner.requests.isEmpty())
     }
@@ -862,7 +923,8 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(120L)
+        // Ensure the first no-match scan registered its throttled rescan before advancing time.
+        awaitEngineIdle(gateway, c)
 
         // Ad accidentally jumps to the browser during the launch window.
         gateway.rootPkg = browser
@@ -893,7 +955,7 @@ class SkipCoordinatorTest {
         // No further BACK press in the same session/afterwards.
         nowRef.addAndGet(500L)
         sendContent(target)
-        Thread.sleep(250L)
+        awaitEngineIdle(gateway, c)
         assertEquals(1, gateway.backCalls.get())
         assertEquals(1, repo.state.value.records.size)
     }
@@ -910,14 +972,14 @@ class SkipCoordinatorTest {
         gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
         sendWindow(target, "SplashActivity")
         waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
-        Thread.sleep(120L)
+        awaitEngineIdle(gateway, c)
 
         gateway.rootPkg = browser
         gateway.scan = rootedScan(browser, buildSnapshot(browser, includeButton = false))
         nowRef.addAndGet(200L)
         ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
         waitUntil(description = "second scan evaluated") { gateway.scanRootCalls.get() >= 2 }
-        Thread.sleep(150L)
+        awaitEngineIdle(gateway, c)
         assertEquals(0, gateway.backCalls.get())
         assertTrue(container!!.recordsRepository.state.value.records.none { it.result == RecordResult.JUMP_REVERTED })
         assertTrue(container!!.recordsRepository.state.value.perAppStats.isEmpty())
