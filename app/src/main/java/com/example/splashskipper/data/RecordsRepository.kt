@@ -69,11 +69,19 @@ object ReasonCodes {
 
     /** The click executor callback never arrived within the bounded watchdog window. */
     const val CLICK_RESULT_UNKNOWN = "CLICK_RESULT_UNKNOWN"
+
+    // ---- Near-miss diagnostics (NO_MATCH, at most one per ended session; no screen text) ----
+    const val NEAR_MISS_OUTSIDE_REGION = "NEAR_MISS_OUTSIDE_REGION"
+    const val NEAR_MISS_TOO_LARGE = "NEAR_MISS_TOO_LARGE"
+    const val NEAR_MISS_TOO_SMALL = "NEAR_MISS_TOO_SMALL"
+    const val NEAR_MISS_DANGEROUS_CONTEXT = "NEAR_MISS_DANGEROUS_CONTEXT"
+    const val WEAK_TEXT_SEEN = "WEAK_TEXT_SEEN"
 }
 
 /**
- * Minimal local record. Allowed fields only: time, package name, result, rule id, candidate type
- * and an exclusion/failure reason code. No screen text, contentDescription, screenshot or node tree.
+ * Minimal local record. Allowed fields only: time, package name, result, rule id, candidate type,
+ * an exclusion/failure/diagnostic reason code and (for near-miss diagnostics) the coarse 3x3 grid
+ * cell such as "右下". No screen text, contentDescription, screenshot or node tree is ever stored.
  */
 @Serializable
 data class SkipRecord(
@@ -83,7 +91,9 @@ data class SkipRecord(
     val result: RecordResult,
     val ruleId: String? = null,
     val candidateType: String? = null,
-    val reasonCode: String? = null
+    val reasonCode: String? = null,
+    /** Near-miss diagnostics only: 3x3 grid cell of the rejected candidate ("左上".."右下"). */
+    val region: String? = null
 )
 
 data class RecordsState(

@@ -64,7 +64,7 @@ class ClickExecutorTest {
                 candidate = candidate,
                 nodeRefs = ArrayList<AccessibilityNodeInfo>(),
                 screen = ScreenInfo(100, 100, 1f),
-                safeRegion = SafeRegion(0.5, 0.0, 1.0, 0.3),
+                safeRegions = listOf(SafeRegion(0.5, 0.0, 1.0, 0.3), SafeRegion(0.5, 0.60, 1.0, 0.97)),
                 allowGestureFallback = false,
                 gestureStable = true,
                 gestureOnly = false

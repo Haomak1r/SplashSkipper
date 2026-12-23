@@ -47,7 +47,12 @@ data class AppConfig(
      * Per-app user-defined recognition texts (trimmed literals, 1..16 chars, max 5). Compiled as
      * weak whole-string rules for this app only; empty means "not set". Stored in the apps JSON.
      */
-    val customTexts: List<String> = emptyList()
+    val customTexts: List<String> = emptyList(),
+    /**
+     * Per-app "recognition of bare 跳过/关闭/× labels" switch (default off). Only widens which
+     * labels are candidates; hard gates are unchanged and a preview match is still required first.
+     */
+    val allowWeakText: Boolean = false
 )
 
 /** Result of adding/removing a per-app custom recognition text in [SettingsRepository]. */
@@ -200,6 +205,24 @@ class SettingsRepository(
         val current = apps[packageName]
         if (current != null && current.selected) {
             apps[packageName] = current.copy(autoClick = autoClick, selected = true)
+            prefs[KEY_APP_CONFIGS] = json.encodeToString(AppConfigsWrapper(apps))
+        }
+    }
+
+    /**
+     * Enables/disables the per-app "recognize bare 跳过/关闭/× labels" switch. Enabling resets
+     * that app's weak-rule preview confirmation marker (everMatchedInPreview = false), so the
+     * next weak match is only recorded until the user confirms one preview match.
+     */
+    suspend fun setAppAllowWeakText(packageName: String, allow: Boolean): Boolean = safeEdit { prefs ->
+        val apps = parseApps(prefs).toMutableMap()
+        val current = apps[packageName] ?: AppConfig()
+        val updated = current.copy(
+            allowWeakText = allow,
+            everMatchedInPreview = if (allow) false else current.everMatchedInPreview
+        )
+        if (packageName !in apps || updated != current) {
+            apps[packageName] = updated
             prefs[KEY_APP_CONFIGS] = json.encodeToString(AppConfigsWrapper(apps))
         }
     }

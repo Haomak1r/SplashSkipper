@@ -107,6 +107,42 @@ class RuleEngineTest {
     }
 
     @Test
+    fun separatorCountdownAndArrowSkipVariantsAreStrongText() {
+        val variants = listOf(
+            // 跳过 + separator (• · | ｜) + 1..30 optional s/秒
+            "跳过•5s", "跳过•5", "跳过•5秒", "跳过·3s", "跳过·10", "跳过|5", "跳过 | 5", "跳过｜5s",
+            "跳过|5秒", "跳过 • 3 秒", "跳过｜ 30",
+            // 跳过 / 跳过广告 + arrow (> › » →)
+            "跳过广告>", "跳过广告›", "跳过广告»", "跳过广告→", "跳过广告 ›",
+            "跳过>", "跳过›", "跳过»", "跳过→", "跳过 →"
+        )
+        for (variant in variants) {
+            val outcome = engine.evaluate(TARGET, singleClickable(variant), rules)
+            assertTrue("variant [$variant] should be a strong candidate, got $outcome", outcome is EvalOutcome.ClickCandidateFound)
+            val candidate = (outcome as EvalOutcome.ClickCandidateFound).candidate
+            assertEquals("variant [$variant]", CandidateType.STRONG_TEXT, candidate.candidateType)
+            assertFalse("variant [$variant] must not be weak", candidate.isWeak)
+            assertEquals("variant [$variant]", 85, candidate.score)
+        }
+        // Description matching is kept in sync with the text patterns.
+        for (desc in listOf("跳过•5s", "跳过 | 5", "跳过›", "跳过广告→")) {
+            val outcome = engine.evaluate(TARGET, singleClickable("", desc = desc), rules)
+            assertTrue("desc [$desc] should be a strong description, got $outcome", outcome is EvalOutcome.ClickCandidateFound)
+            assertEquals(CandidateType.STRONG_DESCRIPTION, (outcome as EvalOutcome.ClickCandidateFound).candidate.candidateType)
+        }
+        val negatives = listOf(
+            "跳过•", "跳过•0s", "跳过•31s", "跳过•99秒", "跳过•abc", "跳过•5s 广告", "跳过•5秒广告",
+            "跳过|", "跳过||5", "跳过广告。", "跳过>现在", "跳过> 5", "跳过 3 >", "跳过广告 → 立即下载",
+            // "跳过广告，立即进入" is intentionally NOT added (ambiguous semantics).
+            "跳过广告，立即进入", "跳过广告立即进入", "跳过广告领取", "立即跳过"
+        )
+        for (text in negatives) {
+            val outcome = engine.evaluate(TARGET, singleClickable(text), rules)
+            assertTrue("text [$text] must not match, got $outcome", outcome is EvalOutcome.NoMatch)
+        }
+    }
+
+    @Test
     fun bareSkipAndCloseLabelsNeverClickByDefault() {
         for (text in listOf("跳过", "关闭", "×", "✕", "x", "X")) {
             val outcome = engine.evaluate(TARGET, singleClickable(text), rules)
@@ -156,14 +192,179 @@ class RuleEngineTest {
         assertTrue(
             engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(100, 120, 260, 190)), rules) is EvalOutcome.NoMatch
         )
-        // Bottom-right, below safe region (y > 0.3).
+        // Middle-right, between the two safe regions (0.3 < y < 0.6).
         assertTrue(
-            engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 1900, 1040, 1970)), rules) is EvalOutcome.NoMatch
+            engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 900, 1040, 970)), rules) is EvalOutcome.NoMatch
+        )
+        // Bottom-right strip below the lower safe region (y > 0.97).
+        assertTrue(
+            engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 2340, 1040, 2395)), rules) is EvalOutcome.NoMatch
         )
         // Too small (20x15 px at density 1 < 24x20 dp).
         assertTrue(
             engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 120, 900, 135)), rules) is EvalOutcome.NoMatch
         )
+    }
+
+    @Test
+    fun multipleSafeRegionsAllowTopRightAndBottomRightOnly() {
+        // Top-right region (x >= 0.5, y <= 0.3).
+        val topRight = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 120, 1040, 190)), rules)
+        assertTrue(topRight is EvalOutcome.ClickCandidateFound)
+        // Bottom-right region (x >= 0.5, 0.60 <= y <= 0.97): center (960, 1935) -> (0.889, 0.806).
+        val bottomRight = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 1900, 1040, 1970)), rules)
+        assertTrue("bottom-right candidate should be accepted, got $bottomRight", bottomRight is EvalOutcome.ClickCandidateFound)
+        assertEquals(85, (bottomRight as EvalOutcome.ClickCandidateFound).candidate.score)
+
+        // Left-top, left-bottom and center are rejected and reported with their 3x3 grid cell.
+        val rejected = listOf(
+            IntRect(100, 120, 260, 190) to "左上",
+            IntRect(100, 1900, 260, 1970) to "左下",
+            IntRect(470, 1100, 610, 1170) to "中部"
+        )
+        for ((bounds, grid) in rejected) {
+            val outcome = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = bounds), rules)
+            assertTrue("bounds $bounds should be rejected, got $outcome", outcome is EvalOutcome.NoMatch)
+            val near = (outcome as EvalOutcome.NoMatch).nearMiss
+            assertEquals("grid for $bounds", grid, near?.region)
+            assertEquals(NearMissGate.OUTSIDE_REGION, near?.gate)
+            assertEquals(CandidateType.STRONG_TEXT, near?.candidateType)
+        }
+
+        // Parent outlet also accepts a parent centered in the bottom-right region.
+        val root = TestFixtures.root(childIndices = listOf(1), clickable = false)
+        val parent = TestFixtures.node(
+            1, 0, childIndices = listOf(2), text = "", clickable = true,
+            bounds = IntRect(860, 1880, 1060, 1990), className = "android.widget.Button"
+        )
+        val child = TestFixtures.node(2, 1, text = "跳过 3s", clickable = false, bounds = IntRect(880, 1900, 1040, 1970))
+        val parentOutcome = engine.evaluate(TARGET, TestFixtures.snapshot(root, parent, child), rules)
+        assertTrue(parentOutcome is EvalOutcome.ClickCandidateFound)
+        assertEquals(ClickOutlet.Parent(1), (parentOutcome as EvalOutcome.ClickCandidateFound).candidate.outlet)
+    }
+
+    @Test
+    fun gestureFallbackIsBlockedNearScreenEdgesAndBottomStrip() {
+        // Center y = 2305 / 2400 = 0.9604 > 0.95 (inside the bottom-right safe region, <= 0.97).
+        val bottomStrip = IntRect(880, 2290, 1040, 2320)
+        val noNodeClick = engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = false, bounds = bottomStrip), rules)
+        assertTrue("gesture must not be dispatched in the bottom strip, got $noNodeClick", noNodeClick is EvalOutcome.NoMatch)
+        val nodeClick = engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = true, bounds = bottomStrip), rules)
+        assertTrue("node click outlet stays available, got $nodeClick", nodeClick is EvalOutcome.ClickCandidateFound)
+        assertEquals(ClickOutlet.Self(1), (nodeClick as EvalOutcome.ClickCandidateFound).candidate.outlet)
+
+        // Center x = 1064 / 1080 = 0.9852, within 2% of the right edge.
+        val rightEdge = IntRect(1050, 1500, 1078, 1550)
+        assertTrue(
+            engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = false, bounds = rightEdge), rules) is EvalOutcome.NoMatch
+        )
+        val edgeNodeClick = engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = true, bounds = rightEdge), rules)
+        assertTrue(edgeNodeClick is EvalOutcome.ClickCandidateFound)
+        assertEquals(ClickOutlet.Self(1), (edgeNodeClick as EvalOutcome.ClickCandidateFound).candidate.outlet)
+
+        // Left edge within 2% is blocked for gestures too.
+        val leftEdge = IntRect(2, 1500, 30, 1550)
+        // x = 16 / 1080 = 0.0148 < 0.02; it is outside the safe regions anyway, so use a custom rule
+        // with a left region to prove the gesture edge rule itself.
+        val leftRegionRules = rules.copy(safeRegions = listOf(SafeRegion(0.0, 0.6, 0.3, 0.97)))
+        assertTrue(
+            engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = false, bounds = leftEdge), leftRegionRules) is EvalOutcome.NoMatch
+        )
+        assertTrue(
+            engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = true, bounds = leftEdge), leftRegionRules) is EvalOutcome.ClickCandidateFound
+        )
+
+        // Inside the margin (center x = 1000 / 1080 = 0.9259) the gesture fallback still works.
+        val insideEdge = IntRect(980, 1500, 1020, 1550)
+        val insideGesture = engine.evaluate(TARGET, singleClickable("跳过 3s", clickable = false, bounds = insideEdge), rules)
+        assertTrue(insideGesture is EvalOutcome.ClickCandidateFound)
+        assertEquals(ClickOutlet.Gesture(1), (insideGesture as EvalOutcome.ClickCandidateFound).candidate.outlet)
+    }
+
+    @Test
+    fun rejectedSkipLikeNodesReportPrivacySafeNearMissGates() {
+        // OUTSIDE_REGION (strong text)
+        val outside = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(100, 120, 260, 190)), rules)
+        assertEquals(
+            NearMiss(NearMissGate.OUTSIDE_REGION, CandidateType.STRONG_TEXT, "左上"),
+            (outside as EvalOutcome.NoMatch).nearMiss
+        )
+
+        // TOO_LARGE: 550px wide (> 50% of 1080) centered inside the top-right region (0.745, 0.104).
+        val tooLarge = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(530, 0, 1080, 500)), rules)
+        assertEquals(
+            NearMiss(NearMissGate.TOO_LARGE, CandidateType.STRONG_TEXT, "右上"),
+            (tooLarge as EvalOutcome.NoMatch).nearMiss
+        )
+
+        // TOO_SMALL: 20x15 px inside the top-right region.
+        val tooSmall = engine.evaluate(TARGET, singleClickable("跳过广告", bounds = IntRect(880, 120, 900, 135)), rules)
+        assertEquals(
+            NearMiss(NearMissGate.TOO_SMALL, CandidateType.STRONG_TEXT, "右上"),
+            (tooSmall as EvalOutcome.NoMatch).nearMiss
+        )
+
+        // DANGEROUS_CONTEXT: own text is a dangerous word; the viewId signal determines the type.
+        val dangerous = engine.evaluate(
+            TARGET,
+            singleClickable("立即下载", viewId = "com.example.target:id/splash_skip_btn"),
+            rules
+        )
+        assertEquals(
+            NearMiss(NearMissGate.DANGEROUS_CONTEXT, CandidateType.VIEW_ID, "右上"),
+            (dangerous as EvalOutcome.NoMatch).nearMiss
+        )
+        // DANGEROUS_CONTEXT in the limited child context.
+        val root = TestFixtures.root(childIndices = listOf(1))
+        val candidate = TestFixtures.node(1, 0, childIndices = listOf(2), text = "跳过广告", clickable = true)
+        val child = TestFixtures.node(2, 1, text = "同意", bounds = IntRect(890, 130, 950, 170))
+        val dangerousChild = engine.evaluate(TARGET, TestFixtures.snapshot(root, candidate, child), rules)
+        assertEquals(
+            NearMiss(NearMissGate.DANGEROUS_CONTEXT, CandidateType.STRONG_TEXT, "右上"),
+            (dangerousChild as EvalOutcome.NoMatch).nearMiss
+        )
+
+        // WEAK_TEXT_SEEN candidate: bare "跳过" is visible/clickable and passes region/size/danger
+        // gates, but weak recognition is disabled for this app.
+        val weak = engine.evaluate(TARGET, singleClickable("跳过"), rules)
+        assertEquals(
+            NearMiss(NearMissGate.WEAK_TEXT_DISABLED, CandidateType.WEAK_TEXT, "右上"),
+            (weak as EvalOutcome.NoMatch).nearMiss
+        )
+        // A weak label failing the region gate reports the region gate instead.
+        val weakOutside = engine.evaluate(TARGET, singleClickable("关闭", bounds = IntRect(100, 1900, 260, 1970)), rules)
+        assertEquals(
+            NearMiss(NearMissGate.OUTSIDE_REGION, CandidateType.WEAK_TEXT, "左下"),
+            (weakOutside as EvalOutcome.NoMatch).nearMiss
+        )
+        // A weak label without a clickable self/ancestor is not reported as WEAK_TEXT_SEEN.
+        val weakNoClick = engine.evaluate(TARGET, singleClickable("跳过", clickable = false), rules)
+        assertTrue(weakNoClick is EvalOutcome.NoMatch)
+        assertEquals(null, (weakNoClick as EvalOutcome.NoMatch).nearMiss)
+
+        // Invisible / disabled / wrong-package gates are reported (without a persisted reason code).
+        assertEquals(
+            NearMissGate.INVISIBLE_OR_DISABLED,
+            (engine.evaluate(TARGET, singleClickable("跳过广告", visible = false), rules) as EvalOutcome.NoMatch).nearMiss?.gate
+        )
+        assertEquals(
+            NearMissGate.INVISIBLE_OR_DISABLED,
+            (engine.evaluate(TARGET, singleClickable("跳过广告", enabled = false), rules) as EvalOutcome.NoMatch).nearMiss?.gate
+        )
+        assertEquals(
+            NearMissGate.WRONG_PACKAGE,
+            (engine.evaluate(TARGET, singleClickable("跳过广告", pkg = TestFixtures.OTHER), rules) as EvalOutcome.NoMatch).nearMiss?.gate
+        )
+
+        // Nine-grid naming.
+        val gridNames = mapOf(
+            (0.1 to 0.1) to "左上", (0.5 to 0.1) to "中上", (0.9 to 0.1) to "右上",
+            (0.1 to 0.5) to "左中", (0.5 to 0.5) to "中部", (0.9 to 0.5) to "右中",
+            (0.1 to 0.9) to "左下", (0.5 to 0.9) to "中下", (0.9 to 0.9) to "右下"
+        )
+        for ((point, name) in gridNames) {
+            assertEquals("grid for $point", name, regionGridName(point.first, point.second))
+        }
     }
 
     @Test
@@ -369,6 +570,69 @@ class RuleEngineTest {
         assertEquals(CandidateType.VIEW_ID, weakIdCandidate.candidateType)
         assertFalse(weakIdCandidate.isWeak)
         assertEquals(120, weakIdCandidate.score) // 70 viewId + 35 weak text + 15 self
+    }
+
+    // ---------------------------------------------------------------- C per-app weak text switch
+
+    @Test
+    fun userWeakTextSwitchOnlyWidensLabelAdmissionAndKeepsGates() {
+        val weakRules = rules.withUserWeakText(true)
+        assertTrue(weakRules.allowWeakText)
+        assertEquals(WEAK_TEXT_MIN_SCORE, weakRules.minScore)
+        for (label in listOf("跳过", "关闭", "×")) {
+            val outcome = engine.evaluate(TARGET, singleClickable(label), weakRules)
+            assertTrue("[$label] should match with weak enabled, got $outcome", outcome is EvalOutcome.ClickCandidateFound)
+            val cand = (outcome as EvalOutcome.ClickCandidateFound).candidate
+            assertEquals(CandidateType.WEAK_TEXT, cand.candidateType)
+            assertTrue(cand.isWeak)
+            assertEquals(50, cand.score) // 35 weak text + 15 clickable self
+        }
+        // Clickable parent outlet is reachable at the 40 threshold.
+        val root = TestFixtures.root(childIndices = listOf(1), clickable = false)
+        val parent = TestFixtures.node(
+            1, 0, childIndices = listOf(2), clickable = true,
+            bounds = IntRect(860, 100, 1060, 210), className = "android.widget.Button"
+        )
+        val child = TestFixtures.node(2, 1, text = "跳过", clickable = false)
+        val parentOutcome = engine.evaluate(TARGET, TestFixtures.snapshot(root, parent, child), weakRules)
+        assertTrue(parentOutcome is EvalOutcome.ClickCandidateFound)
+        val parentCandidate = (parentOutcome as EvalOutcome.ClickCandidateFound).candidate
+        assertEquals(ClickOutlet.Parent(1), parentCandidate.outlet)
+        assertEquals(40, parentCandidate.score) // 35 weak text + 5 clickable parent
+        assertTrue(parentCandidate.isWeak)
+
+        // Gesture-only weak labels (35) stay below the threshold.
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过", clickable = false), weakRules) is EvalOutcome.NoMatch)
+        // Hard gates still apply: region, size, visibility, dangerous context.
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过", bounds = IntRect(100, 120, 260, 190)), weakRules) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过", bounds = IntRect(530, 0, 1080, 500)), weakRules) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过", visible = false), weakRules) is EvalOutcome.NoMatch)
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过", desc = "立即下载"), weakRules) is EvalOutcome.NoMatch)
+
+        // Weak candidates still require one preview match before auto clicking.
+        assertEquals(
+            ActionGate.WEAK_NEEDS_PREVIEW,
+            ActionGatePolicy.decide(selected = true, autoClick = true, everMatchedInPreview = false, candidateIsWeak = true)
+        )
+        assertEquals(
+            ActionGate.AUTO_CLICK,
+            ActionGatePolicy.decide(selected = true, autoClick = true, everMatchedInPreview = true, candidateIsWeak = true)
+        )
+
+        // Disabled switch leaves rules untouched and bare weak labels unmatched.
+        val offRules = rules.withUserWeakText(false)
+        assertFalse(offRules.allowWeakText)
+        assertEquals(rules.minScore, offRules.minScore)
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过"), offRules) is EvalOutcome.NoMatch)
+        // Rule-pack weak overrides (fixture) stay as configured: unchanged and still matching.
+        val fixtureWeak = fixtureRules.withUserWeakText(false)
+        assertTrue(fixtureWeak.allowWeakText)
+        assertEquals(40, fixtureWeak.minScore)
+        assertTrue(engine.evaluate(TARGET, singleClickable("跳过"), fixtureWeak) is EvalOutcome.ClickCandidateFound)
+        // Enabling the user switch on an override that already allows weak text is a no-op.
+        val fixtureWeakOn = fixtureRules.withUserWeakText(true)
+        assertEquals(fixtureRules.allowWeakText, fixtureWeakOn.allowWeakText)
+        assertEquals(fixtureRules.minScore, fixtureWeakOn.minScore)
     }
 
     // ---------------------------------------------------------------- 4.B per-app custom texts

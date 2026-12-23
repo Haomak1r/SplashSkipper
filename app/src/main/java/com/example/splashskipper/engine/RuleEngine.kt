@@ -26,6 +26,66 @@ enum class NoMatchReason {
     AMBIGUOUS_TARGETS
 }
 
+/** Which hard gate rejected a skip-like candidate (diagnostics only). */
+enum class NearMissGate {
+    OUTSIDE_REGION,
+    TOO_LARGE,
+    TOO_SMALL,
+    DANGEROUS_CONTEXT,
+    INVISIBLE_OR_DISABLED,
+    WRONG_PACKAGE,
+
+    /** Weak label ("跳过/关闭/×") passed every gate but weak recognition is off for this app. */
+    WEAK_TEXT_DISABLED
+}
+
+/**
+ * Privacy-safe near-miss diagnostic for one rejected skip-like node: which gate rejected it, the
+ * candidate type and the coarse 3x3 grid cell of its center (e.g. "右下", "左上", "中部").
+ * It never contains button text, contentDescription or any other screen content.
+ */
+data class NearMiss(
+    val gate: NearMissGate,
+    val candidateType: CandidateType,
+    val region: String
+) {
+    /** Higher wins when several near misses are seen in one session. */
+    val priority: Int
+        get() {
+            val gateRank = when (gate) {
+                NearMissGate.OUTSIDE_REGION -> 9
+                NearMissGate.TOO_LARGE -> 8
+                NearMissGate.TOO_SMALL -> 7
+                NearMissGate.DANGEROUS_CONTEXT -> 6
+                NearMissGate.WEAK_TEXT_DISABLED -> 5
+                NearMissGate.INVISIBLE_OR_DISABLED -> 2
+                NearMissGate.WRONG_PACKAGE -> 1
+            }
+            val typeRank = when (candidateType) {
+                CandidateType.WEAK_TEXT, CandidateType.WEAK_DESCRIPTION -> 0
+                else -> 1
+            }
+            return gateRank * 2 + typeRank
+        }
+}
+
+/** Coarse 3x3 grid name for a normalized point, e.g. "左上", "右上", "中部", "右下". */
+internal fun regionGridName(nx: Double, ny: Double): String {
+    val x = nx.coerceIn(0.0, 1.0)
+    val y = ny.coerceIn(0.0, 1.0)
+    val col = when {
+        x < 1.0 / 3.0 -> "左"
+        x > 2.0 / 3.0 -> "右"
+        else -> "中"
+    }
+    val row = when {
+        y < 1.0 / 3.0 -> "上"
+        y > 2.0 / 3.0 -> "下"
+        else -> "中"
+    }
+    return if (col == "中" && row == "中") "中部" else "$col$row"
+}
+
 sealed interface ClickOutlet {
     val outletNodeIndex: Int
     data class Self(override val outletNodeIndex: Int) : ClickOutlet
@@ -49,7 +109,7 @@ data class ClickCandidate(
 
 sealed interface EvalOutcome {
     data class ClickCandidateFound(val candidate: ClickCandidate) : EvalOutcome
-    data class NoMatch(val reason: NoMatchReason) : EvalOutcome
+    data class NoMatch(val reason: NoMatchReason, val nearMiss: NearMiss? = null) : EvalOutcome
     data class Abort(val reason: AbortReason) : EvalOutcome
 }
 
@@ -94,7 +154,29 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         val weak: Boolean,
         val ruleId: String? = null
     )
+    private data class SignalSet(
+        val textSignal: Signal?,
+        val descSignal: Signal?,
+        val viewIdHit: Boolean,
+        val weakTextPatternHit: Boolean,
+        val weakDescPatternHit: Boolean
+    ) {
+        val hasRealMatch: Boolean get() = textSignal != null || descSignal != null || viewIdHit
+
+        val diagnosticType: CandidateType?
+            get() = when {
+                textSignal?.type == CandidateType.STRONG_TEXT -> CandidateType.STRONG_TEXT
+                descSignal?.type == CandidateType.STRONG_DESCRIPTION -> CandidateType.STRONG_DESCRIPTION
+                viewIdHit -> CandidateType.VIEW_ID
+                textSignal != null -> textSignal.type
+                descSignal != null -> descSignal.type
+                weakTextPatternHit -> CandidateType.WEAK_TEXT
+                weakDescPatternHit -> CandidateType.WEAK_DESCRIPTION
+                else -> null
+            }
+    }
     private data class OutletResolution(val outlet: ClickOutlet?, val abort: AbortReason? = null)
+    private enum class SizeCheck { OK, TOO_SMALL, TOO_LARGE }
 
     fun evaluate(targetPackage: String, snapshot: UiSnapshot, rules: EffectiveRules): EvalOutcome {
         if (snapshot.rootPackage != targetPackage) return EvalOutcome.Abort(AbortReason.ROOT_PACKAGE_MISMATCH)
@@ -125,77 +207,109 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         val minWidthPx = ceil(config.minTargetWidthDp * screen.density).toInt().coerceAtLeast(1)
         val minHeightPx = ceil(config.minTargetHeightDp * screen.density).toInt().coerceAtLeast(1)
         val candidates = ArrayList<ClickCandidate>()
+        var nearMiss: NearMiss? = null
+        fun considerNearMiss(candidate: NearMiss?) {
+            if (candidate == null) return
+            val current = nearMiss
+            if (current == null || candidate.priority > current.priority) nearMiss = candidate
+        }
 
         for (node in snapshot.nodes) {
-            // ---- Hard gates (cannot be overridden by score) ----
-            if (node.packageName != targetPackage) continue
-            if (!node.visibleToUser || !node.enabled) continue
+            val signals = evaluateSignals(node, rules)
             val bounds = node.bounds
-            if (bounds.width <= 0 || bounds.height <= 0) continue
-            val centerX = bounds.centerX
-            val centerY = bounds.centerY
-            if (!screenRect.contains(centerX, centerY)) continue
-            val nx = centerX.toDouble() / screen.widthPx
-            val ny = centerY.toDouble() / screen.heightPx
-            if (!rules.safeRegion.containsNormalized(nx, ny)) continue
-            if (!sizeAllowed(bounds, screen, minWidthPx, minHeightPx)) continue
+            val hasArea = bounds.width > 0 && bounds.height > 0
+            val centerX = if (hasArea) bounds.centerX else 0
+            val centerY = if (hasArea) bounds.centerY else 0
+            val nx = if (hasArea) centerX.toDouble() / screen.widthPx else 0.0
+            val ny = if (hasArea) centerY.toDouble() / screen.heightPx else 0.0
 
-            val textSignal = matchText(node.text, rules)
-            val descSignal = matchDescription(node.description, rules)
-            val viewIdHit = node.viewId.isNotEmpty() && rules.viewIds.any { it.matches(node.viewId) }
-            if (textSignal == null && descSignal == null && !viewIdHit) continue
+            // ---- Hard gates (cannot be overridden by score) ----
+            val realEligible = hasArea &&
+                node.packageName == targetPackage &&
+                node.visibleToUser &&
+                node.enabled &&
+                screenRect.contains(centerX, centerY) &&
+                rules.isInSafeRegion(nx, ny) &&
+                sizeAllowed(bounds, screen, minWidthPx, minHeightPx) &&
+                signals.hasRealMatch
 
-            // Limited context: candidate itself + its descendants (up to 2 levels / maxContextChildren).
-            // We deliberately do NOT scan the whole page here: an ad CTA elsewhere ("立即下载") is fine.
-            if (isNodeNegative(node, rules)) continue
-            if (descendantsHaveNegative(node.index, index, rules)) continue
+            if (realEligible) {
+                val textSignal = signals.textSignal
+                val descSignal = signals.descSignal
+                val viewIdHit = signals.viewIdHit
+                // Limited context: candidate itself + its descendants (up to 2 levels / maxContextChildren).
+                // We deliberately do NOT scan the whole page here: an ad CTA elsewhere ("立即下载") is fine.
+                if (!isNodeNegative(node, rules) && !descendantsHaveNegative(node.index, index, rules)) {
+                    val primary = when {
+                        textSignal?.type == CandidateType.STRONG_TEXT -> textSignal
+                        descSignal?.type == CandidateType.STRONG_DESCRIPTION -> descSignal
+                        viewIdHit -> Signal(CandidateType.VIEW_ID, ScoreWeights.VIEW_ID, weak = false)
+                        textSignal != null -> textSignal
+                        else -> descSignal!!
+                    }
+                    val hasStrongSignal = textSignal?.weak == false || descSignal?.weak == false || viewIdHit
+                    val isWeak = !hasStrongSignal
 
-            val primary = when {
-                textSignal?.type == CandidateType.STRONG_TEXT -> textSignal
-                descSignal?.type == CandidateType.STRONG_DESCRIPTION -> descSignal
-                viewIdHit -> Signal(CandidateType.VIEW_ID, ScoreWeights.VIEW_ID, weak = false)
-                textSignal != null -> textSignal
-                else -> descSignal!!
+                    val resolution = resolveOutlet(node, index, rules, screen, minWidthPx, minHeightPx)
+                    if (resolution.abort != null) return EvalOutcome.Abort(resolution.abort)
+                    val outlet = resolution.outlet
+                    if (outlet != null) {
+                        val parentRejected = if (outlet is ClickOutlet.Parent) {
+                            val parent = index[outlet.outletNodeIndex]
+                            // The parent button's own text/description and its small subtree (limited)
+                            // must be safe: this catches e.g. a clickable container that bundles
+                            // "跳过" with "立即下载".
+                            parent == null ||
+                                isNodeNegative(parent, rules) ||
+                                descendantsHaveNegative(parent.index, index, rules)
+                        } else {
+                            false
+                        }
+                        if (!parentRejected) {
+                            var score = 0
+                            textSignal?.let { score += it.score }
+                            descSignal?.let { score += it.score }
+                            if (viewIdHit) score += ScoreWeights.VIEW_ID
+                            score += when (outlet) {
+                                is ClickOutlet.Self -> ScoreWeights.CLICKABLE_SELF
+                                is ClickOutlet.Parent -> ScoreWeights.CLICKABLE_PARENT
+                                is ClickOutlet.Gesture -> 0
+                            }
+                            if (score >= rules.minScore) {
+                                candidates += ClickCandidate(
+                                    nodeIndex = node.index,
+                                    outlet = outlet,
+                                    ruleId = primary.ruleId ?: rules.ruleId,
+                                    candidateType = primary.type,
+                                    isWeak = isWeak,
+                                    score = score,
+                                    bounds = bounds,
+                                    centerX = centerX,
+                                    centerY = centerY
+                                )
+                                continue // a real candidate is never reported as a near miss
+                            }
+                        }
+                    }
+                }
             }
-            val hasStrongSignal = textSignal?.weak == false || descSignal?.weak == false || viewIdHit
-            val isWeak = !hasStrongSignal
 
-            val resolution = resolveOutlet(node, index, rules, screen, minWidthPx, minHeightPx)
-            if (resolution.abort != null) return EvalOutcome.Abort(resolution.abort)
-            val outlet = resolution.outlet ?: continue
-
-            if (outlet is ClickOutlet.Parent) {
-                val parent = index[outlet.outletNodeIndex] ?: continue
-                // The parent button's own text/description and its small subtree (limited) must be safe:
-                // this catches e.g. a clickable container that bundles "跳过" with "立即下载".
-                if (isNodeNegative(parent, rules) || descendantsHaveNegative(parent.index, index, rules)) continue
-            }
-
-            var score = 0
-            textSignal?.let { score += it.score }
-            descSignal?.let { score += it.score }
-            if (viewIdHit) score += ScoreWeights.VIEW_ID
-            score += when (outlet) {
-                is ClickOutlet.Self -> ScoreWeights.CLICKABLE_SELF
-                is ClickOutlet.Parent -> ScoreWeights.CLICKABLE_PARENT
-                is ClickOutlet.Gesture -> 0
-            }
-            if (score < rules.minScore) continue
-
-            candidates += ClickCandidate(
-                nodeIndex = node.index,
-                outlet = outlet,
-                ruleId = primary.ruleId ?: rules.ruleId,
-                candidateType = primary.type,
-                isWeak = isWeak,
-                score = score,
-                bounds = bounds,
-                centerX = centerX,
-                centerY = centerY
+            considerNearMiss(
+                nearMissForNode(
+                    node = node,
+                    signals = signals,
+                    targetPackage = targetPackage,
+                    rules = rules,
+                    screen = screen,
+                    index = index,
+                    screenRect = screenRect,
+                    minWidthPx = minWidthPx,
+                    minHeightPx = minHeightPx
+                )
             )
         }
 
-        if (candidates.isEmpty()) return EvalOutcome.NoMatch(NoMatchReason.NO_CANDIDATE)
+        if (candidates.isEmpty()) return EvalOutcome.NoMatch(NoMatchReason.NO_CANDIDATE, nearMiss)
         candidates.sortByDescending { it.score }
         val top = candidates.first()
         val second = candidates.getOrNull(1)
@@ -204,6 +318,79 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
             return EvalOutcome.NoMatch(NoMatchReason.AMBIGUOUS_TARGETS)
         }
         return EvalOutcome.ClickCandidateFound(top)
+    }
+
+    private fun evaluateSignals(node: UiNode, rules: EffectiveRules): SignalSet = SignalSet(
+        textSignal = matchText(node.text, rules),
+        descSignal = matchDescription(node.description, rules),
+        viewIdHit = node.viewId.isNotEmpty() && rules.viewIds.any { it.matches(node.viewId) },
+        weakTextPatternHit = node.text.isNotEmpty() && rules.weakText.any { it.matches(node.text) },
+        weakDescPatternHit = node.description.isNotEmpty() && rules.weakText.any { it.matches(node.description) }
+    )
+
+    /**
+     * Diagnostic-only re-check of the hard gates for a node that looks like a skip button but was
+     * not turned into a candidate. Returns only the gate name, candidate type and 3x3 grid cell;
+     * never any node text.
+     */
+    private fun nearMissForNode(
+        node: UiNode,
+        signals: SignalSet,
+        targetPackage: String,
+        rules: EffectiveRules,
+        screen: ScreenInfo,
+        index: Map<Int, UiNode>,
+        screenRect: IntRect,
+        minWidthPx: Int,
+        minHeightPx: Int
+    ): NearMiss? {
+        val type = signals.diagnosticType ?: return null
+        val bounds = node.bounds
+        if (bounds.width <= 0 || bounds.height <= 0) return null
+        val centerX = bounds.centerX
+        val centerY = bounds.centerY
+        val nx = centerX.toDouble() / screen.widthPx
+        val ny = centerY.toDouble() / screen.heightPx
+        val region = regionGridName(nx, ny)
+        if (node.packageName != targetPackage) return NearMiss(NearMissGate.WRONG_PACKAGE, type, region)
+        if (!node.visibleToUser || !node.enabled) return NearMiss(NearMissGate.INVISIBLE_OR_DISABLED, type, region)
+        if (!screenRect.contains(centerX, centerY)) return NearMiss(NearMissGate.OUTSIDE_REGION, type, region)
+        if (!rules.isInSafeRegion(nx, ny)) return NearMiss(NearMissGate.OUTSIDE_REGION, type, region)
+        when (sizeCheck(bounds, screen, minWidthPx, minHeightPx)) {
+            SizeCheck.TOO_SMALL -> return NearMiss(NearMissGate.TOO_SMALL, type, region)
+            SizeCheck.TOO_LARGE -> return NearMiss(NearMissGate.TOO_LARGE, type, region)
+            SizeCheck.OK -> Unit
+        }
+        if (isNodeNegative(node, rules) || descendantsHaveNegative(node.index, index, rules)) {
+            return NearMiss(NearMissGate.DANGEROUS_CONTEXT, type, region)
+        }
+        // Weak labels ("跳过/关闭/×") are always probed for diagnostics even when weak text
+        // recognition is disabled. If the node passed region/size/dangerous gates and is clickable
+        // (itself or a small clickable ancestor), enabling weak recognition could reach it.
+        if (!signals.hasRealMatch &&
+            (signals.weakTextPatternHit || signals.weakDescPatternHit) &&
+            isClickableOrHasClickableAncestor(node, index)
+        ) {
+            return NearMiss(NearMissGate.WEAK_TEXT_DISABLED, type, region)
+        }
+        return null
+    }
+
+    private fun isClickableOrHasClickableAncestor(node: UiNode, index: Map<Int, UiNode>): Boolean {
+        if (node.clickable && node.enabled) return true
+        var current = node.parentIndex
+        var depth = 1
+        var scanned = 0
+        while (current != null && scanned < config.maxClickableAncestorScanDepth) {
+            val parent = index[current] ?: break
+            scanned++
+            if (parent.clickable && parent.enabled && parent.visibleToUser && parent.packageName == node.packageName) {
+                if (depth <= config.maxParentClickDepth) return true
+            }
+            current = parent.parentIndex
+            depth++
+        }
+        return false
     }
 
     private fun matchText(text: String, rules: EffectiveRules): Signal? {
@@ -238,14 +425,17 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         return null
     }
 
-    private fun sizeAllowed(bounds: IntRect, screen: ScreenInfo, minWidthPx: Int, minHeightPx: Int): Boolean {
-        if (bounds.width < minWidthPx || bounds.height < minHeightPx) return false
-        if (bounds.width.toDouble() > screen.widthPx * config.maxTargetWidthRatio) return false
-        if (bounds.height.toDouble() > screen.heightPx * config.maxTargetHeightRatio) return false
+    private fun sizeCheck(bounds: IntRect, screen: ScreenInfo, minWidthPx: Int, minHeightPx: Int): SizeCheck {
+        if (bounds.width < minWidthPx || bounds.height < minHeightPx) return SizeCheck.TOO_SMALL
+        if (bounds.width.toDouble() > screen.widthPx * config.maxTargetWidthRatio) return SizeCheck.TOO_LARGE
+        if (bounds.height.toDouble() > screen.heightPx * config.maxTargetHeightRatio) return SizeCheck.TOO_LARGE
         val area = bounds.width.toDouble() * bounds.height.toDouble()
-        if (area > screen.widthPx.toDouble() * screen.heightPx * config.maxTargetAreaRatio) return false
-        return true
+        if (area > screen.widthPx.toDouble() * screen.heightPx * config.maxTargetAreaRatio) return SizeCheck.TOO_LARGE
+        return SizeCheck.OK
     }
+
+    private fun sizeAllowed(bounds: IntRect, screen: ScreenInfo, minWidthPx: Int, minHeightPx: Int): Boolean =
+        sizeCheck(bounds, screen, minWidthPx, minHeightPx) == SizeCheck.OK
 
     private fun resolveOutlet(
         node: UiNode,
@@ -294,6 +484,17 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         if (!isClickAreaConfirmed(node, rules, screen)) {
             return OutletResolution(null, AbortReason.UNCONFIRMED_CLICK_AREA)
         }
+        // Never synthesize a gesture in the bottom system-gesture strip or within 2% of the left /
+        // right screen edges; such candidates are only clickable via a node click outlet.
+        if (!GestureSafetyPolicy.isGestureAllowedAt(
+                node.bounds.centerX,
+                node.bounds.centerY,
+                screen.widthPx,
+                screen.heightPx
+            )
+        ) {
+            return OutletResolution(null)
+        }
         return OutletResolution(ClickOutlet.Gesture(node.index))
     }
 
@@ -311,7 +512,7 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         if (!sizeAllowed(bounds, screen, minWidthPx, minHeightPx)) return false
         val nx = bounds.centerX.toDouble() / screen.widthPx
         val ny = bounds.centerY.toDouble() / screen.heightPx
-        if (!rules.safeRegion.containsNormalized(nx, ny)) return false
+        if (!rules.isInSafeRegion(nx, ny)) return false
         return true
     }
 
@@ -330,7 +531,7 @@ class RuleEngine(private val config: EngineConfig = EngineConfig()) {
         if (b.left < 0 || b.top < 0 || b.right > screen.widthPx || b.bottom > screen.heightPx) return false
         val nx = b.centerX.toDouble() / screen.widthPx
         val ny = b.centerY.toDouble() / screen.heightPx
-        return rules.safeRegion.containsNormalized(nx, ny)
+        return rules.isInSafeRegion(nx, ny)
     }
 
     private fun isNodeNegative(node: UiNode, rules: EffectiveRules): Boolean {

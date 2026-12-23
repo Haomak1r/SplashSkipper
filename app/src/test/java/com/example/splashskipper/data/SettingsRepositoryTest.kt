@@ -349,6 +349,47 @@ class SettingsRepositoryTest {
         assertEquals(CustomTextUpdateResult.Updated(listOf("免广告", "VIP", "x2", "x3", "新文案")), repo.addAppCustomText(pkg, "新文案"))
     }
 
+    // ---------------------------------------------------------------- C per-app weak text switch
+
+    @Test
+    fun allowWeakTextSettingPersistsAndEnablingResetsPreviewMarker() = runBlocking {
+        val store = FakeDataStore()
+        val repo = SettingsRepository(store, scope)
+        withTimeout(10_000L) { repo.loaded.first { it } }
+        assertFalse(repo.state.value.configOf("com.example.a").allowWeakText)
+
+        assertTrue(repo.setAppSelected("com.example.a", true))
+        assertTrue(repo.markPreviewMatched("com.example.a"))
+        withTimeout(10_000L) { repo.state.first { it.configOf("com.example.a").everMatchedInPreview } }
+
+        // Enabling resets the weak-rule preview marker for that app.
+        assertTrue(repo.setAppAllowWeakText("com.example.a", true))
+        val enabled = withTimeout(10_000L) { repo.state.first { it.configOf("com.example.a").allowWeakText } }
+        assertFalse(enabled.configOf("com.example.a").everMatchedInPreview)
+        assertTrue(enabled.configOf("com.example.a").selected)
+
+        // Reloading from the same DataStore keeps the switch.
+        val reloaded = SettingsRepository(store, scope)
+        withTimeout(10_000L) { reloaded.loaded.first { it } }
+        assertTrue(reloaded.state.value.configOf("com.example.a").allowWeakText)
+
+        // Disabling keeps the preview marker.
+        assertTrue(repo.markPreviewMatched("com.example.a"))
+        withTimeout(10_000L) { repo.state.first { it.configOf("com.example.a").everMatchedInPreview } }
+        assertTrue(repo.setAppAllowWeakText("com.example.a", false))
+        val disabled = withTimeout(10_000L) { repo.state.first { !it.configOf("com.example.a").allowWeakText } }
+        assertTrue(disabled.configOf("com.example.a").everMatchedInPreview)
+
+        // Write failure returns false and keeps the previous state.
+        store.failWrites = true
+        assertFalse(repo.setAppAllowWeakText("com.example.a", true))
+        assertFalse(repo.state.value.configOf("com.example.a").allowWeakText)
+        store.failWrites = false
+        assertTrue(repo.setAppAllowWeakText("com.example.a", true))
+        val reEnabled = withTimeout(10_000L) { repo.state.first { it.configOf("com.example.a").allowWeakText } }
+        assertTrue(reEnabled.configOf("com.example.a").allowWeakText)
+    }
+
     // ---------------------------------------------------------------- 5.A settings backup import
 
     @Test

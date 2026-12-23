@@ -51,6 +51,11 @@ class RecordLabelsTest {
             ReasonCodes.NODE_UNAVAILABLE to "按钮控件已失效",
             ReasonCodes.CLICK_FAILED to "点击未成功",
             ReasonCodes.CLICK_RESULT_UNKNOWN to "未收到点击结果，已超时放弃",
+            ReasonCodes.NEAR_MISS_OUTSIDE_REGION to "发现疑似跳过按钮，但不在允许点击的区域",
+            ReasonCodes.NEAR_MISS_TOO_LARGE to "发现疑似跳过按钮，但尺寸过大",
+            ReasonCodes.NEAR_MISS_TOO_SMALL to "发现疑似跳过按钮，但尺寸过小",
+            ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT to "发现疑似跳过按钮，但周围包含需谨慎的内容",
+            ReasonCodes.WEAK_TEXT_SEEN to "发现只写「跳过」的按钮。可在应用行的「更多选项」中开启弱文案识别，并先用仅识别验证",
             "TIME_BUDGET_EXCEEDED" to "读取界面超时",
             "NODE_LIMIT_EXCEEDED" to "界面元素过多，无法读取",
             "DEPTH_LIMIT_EXCEEDED" to "界面层级过深，无法读取",
@@ -87,6 +92,37 @@ class RecordLabelsTest {
 
         assertNull(recordDetailLine(record.copy(candidateType = null, reasonCode = null)))
         assertEquals("手势被系统取消", recordDetailLine(record.copy(candidateType = null, reasonCode = ReasonCodes.GESTURE_CANCELLED)))
+    }
+
+    @Test
+    fun nearMissReasonLabelsIncludeGridRegionAndKeepRawCodeInDetails() {
+        val ts = LocalDateTime.of(2026, 12, 23, 9, 30).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val outside = SkipRecord(
+            id = 9,
+            timestampMs = ts,
+            packageName = "com.example.app",
+            result = RecordResult.NO_MATCH,
+            candidateType = "STRONG_TEXT",
+            reasonCode = ReasonCodes.NEAR_MISS_OUTSIDE_REGION,
+            region = "右下"
+        )
+        assertEquals(
+            "发现疑似跳过按钮，但不在允许点击的区域（位置：右下）",
+            reasonCodeLabel(ReasonCodes.NEAR_MISS_OUTSIDE_REGION, "右下")
+        )
+        assertEquals(
+            "文字按钮 · 发现疑似跳过按钮，但不在允许点击的区域（位置：右下）",
+            recordDetailLine(outside)
+        )
+        val raw = recordRawDetails(outside, "示例")
+        assertTrue(raw.contains("NEAR_MISS_OUTSIDE_REGION"))
+        assertTrue(raw.contains("所在区域：右下"))
+
+        val weak = outside.copy(candidateType = "WEAK_TEXT", reasonCode = ReasonCodes.WEAK_TEXT_SEEN, region = "右上")
+        assertTrue(recordDetailLine(weak)!!.contains("发现只写「跳过」的按钮"))
+        assertEquals("发现疑似跳过按钮，但尺寸过大", reasonCodeLabel(ReasonCodes.NEAR_MISS_TOO_LARGE))
+        assertEquals("发现疑似跳过按钮，但尺寸过小", reasonCodeLabel(ReasonCodes.NEAR_MISS_TOO_SMALL))
+        assertEquals("发现疑似跳过按钮，但周围包含需谨慎的内容", reasonCodeLabel(ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT))
     }
 
     @Test

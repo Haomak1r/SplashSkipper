@@ -76,5 +76,15 @@ class RecordSummaryTest {
         // A record with NO_MATCH but no reason code still gets a readable fallback.
         val noReason = record(8, "com.example.a", LocalDateTime.of(2026, 12, 22, 12, 0), RecordResult.NO_MATCH)
         assertEquals("上次：未匹配 · 今天 12:00", appLastRecordSummary(noReason, today))
+
+        // Near-miss diagnostics show the Chinese reason (with grid region) in the app row summary.
+        val outside = record(9, "com.example.a", LocalDateTime.of(2026, 12, 22, 12, 5), RecordResult.NO_MATCH, ReasonCodes.NEAR_MISS_OUTSIDE_REGION)
+            .copy(region = "右下")
+        assertEquals("上次：发现疑似跳过按钮，但不在允许点击的区域（位置：右下） · 今天 12:05", appLastRecordSummary(outside, today))
+        val weakSeen = record(10, "com.example.a", LocalDateTime.of(2026, 12, 22, 12, 6), RecordResult.NO_MATCH, ReasonCodes.WEAK_TEXT_SEEN)
+        assertEquals(
+            "上次：发现只写「跳过」的按钮。可在应用行的「更多选项」中开启弱文案识别，并先用仅识别验证 · 今天 12:06",
+            appLastRecordSummary(weakSeen, today)
+        )
     }
 }

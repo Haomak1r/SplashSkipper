@@ -306,6 +306,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         launchWrite { container.settingsRepository.setAppAutoClick(packageName, autoClick) }
     }
 
+    /** Per-app "识别只写「跳过」的按钮" switch; enabling resets the weak preview marker. */
+    fun setAppAllowWeakText(packageName: String, allow: Boolean) {
+        launchWrite { container.settingsRepository.setAppAllowWeakText(packageName, allow) }
+    }
+
     /** Adds a per-app custom recognition text; input is already validated in the dialog. */
     fun addAppCustomText(packageName: String, text: String) {
         viewModelScope.launch {

@@ -115,6 +115,79 @@ class RulePackValidatorTest {
         assertTrue(RulePackValidator.validate(base.copy(safeRegion = SafeRegionDto(0.5, 0.3, 1.0, 0.3))).isNotEmpty())
         assertTrue(RulePackValidator.validate(base.copy(safeRegion = SafeRegionDto(0.5, 0.0, 0.505, 0.3))).isNotEmpty())
         assertTrue(RulePackValidator.validate(base.copy(safeRegion = SafeRegionDto(0.5, 0.0, 1.0, 1.0))).isEmpty())
+        // Missing both safeRegion and safeRegions is rejected.
+        assertTrue(RulePackValidator.validate(base.copy(safeRegion = null, safeRegions = null)).isNotEmpty())
+    }
+
+    @Test
+    fun safeRegionsListIsValidatedAndLegacyFieldIsCompatible() {
+        val base = validPack()
+        // Bundled pack uses the two default regions: top-right and bottom-right.
+        assertEquals(2, base.safeRegions?.size)
+        assertEquals(0.30, base.safeRegions!![0].bottom, 0.0)
+        assertEquals(0.60, base.safeRegions!![1].top, 0.0)
+        assertEquals(0.97, base.safeRegions!![1].bottom, 0.0)
+        val compiled = CompiledRules.compile(base).forPackage("com.example.any")
+        assertEquals(2, compiled.safeRegions.size)
+        assertTrue(compiled.isInSafeRegion(0.889, 0.065))
+        assertTrue(compiled.isInSafeRegion(0.889, 0.806))
+        assertFalse(compiled.isInSafeRegion(0.889, 0.45))
+        assertFalse(compiled.isInSafeRegion(0.2, 0.8))
+
+        // Legacy single safeRegion alone is accepted as a one-element list.
+        val legacyOnly = base.copy(safeRegions = null, safeRegion = SafeRegionDto(0.5, 0.0, 1.0, 0.3))
+        assertTrue(RulePackValidator.validate(legacyOnly).isEmpty())
+        val legacyCompiled = CompiledRules.compile(legacyOnly).forPackage("com.example.any")
+        assertEquals(1, legacyCompiled.safeRegions.size)
+        assertEquals(0.3, legacyCompiled.safeRegions[0].bottom, 0.0)
+
+        // When both are present, safeRegions wins for compiled rules.
+        val both = base.copy(
+            safeRegions = listOf(SafeRegionDto(0.0, 0.0, 0.2, 0.2)),
+            safeRegion = SafeRegionDto(0.5, 0.0, 1.0, 0.3)
+        )
+        assertTrue(RulePackValidator.validate(both).isEmpty())
+        val bothCompiled = CompiledRules.compile(both).forPackage("com.example.any")
+        assertEquals(listOf(0.2), bothCompiled.safeRegions.map { it.right })
+        assertTrue(bothCompiled.isInSafeRegion(0.1, 0.1))
+        assertFalse(bothCompiled.isInSafeRegion(0.889, 0.065))
+
+        // Invalid lists: empty, > 8 entries, out-of-range values, inverted bounds, too small.
+        assertTrue(RulePackValidator.validate(base.copy(safeRegions = emptyList())).isNotEmpty())
+        assertTrue(
+            RulePackValidator.validate(
+                base.copy(safeRegions = List(RulePackValidator.MAX_SAFE_REGIONS + 1) { SafeRegionDto(0.5, 0.0, 1.0, 0.3) })
+            ).isNotEmpty()
+        )
+        assertTrue(
+            RulePackValidator.validate(
+                base.copy(safeRegions = List(RulePackValidator.MAX_SAFE_REGIONS) { SafeRegionDto(0.5, 0.0, 1.0, 0.3) })
+            ).isEmpty()
+        )
+        assertTrue(
+            RulePackValidator.validate(
+                base.copy(safeRegions = listOf(SafeRegionDto(0.5, 0.0, 1.0, 0.3), SafeRegionDto(-0.1, 0.6, 1.0, 0.97)))
+            ).isNotEmpty()
+        )
+        assertTrue(
+            RulePackValidator.validate(
+                base.copy(safeRegions = listOf(SafeRegionDto(0.5, 0.0, 1.0, 0.3), SafeRegionDto(0.8, 0.6, 0.7, 0.97)))
+            ).isNotEmpty()
+        )
+        assertTrue(
+            RulePackValidator.validate(
+                base.copy(safeRegions = listOf(SafeRegionDto(0.5, 0.0, 1.0, 0.3), SafeRegionDto(0.5, 0.6, 1.0, 0.605)))
+            ).isNotEmpty()
+        )
+        // App override list is validated too.
+        val fixture = base.apps.first()
+        assertTrue(RulePackValidator.validate(base.copy(apps = listOf(fixture.copy(safeRegions = emptyList())))).isNotEmpty())
+        assertTrue(RulePackValidator.validate(base.copy(apps = listOf(fixture.copy(safeRegions = listOf(SafeRegionDto(0.9, 0.0, 0.1, 1.0)))))).isNotEmpty())
+        assertTrue(RulePackValidator.validate(base.copy(apps = listOf(fixture.copy(safeRegions = listOf(SafeRegionDto(0.5, 0.0, 1.0, 0.3), SafeRegionDto(0.5, 0.6, 1.0, 0.97)))))).isEmpty())
+
+        // Fallback pack carries both default regions as well.
+        val fallback = CompiledRules.compile(FallbackRulePack.create()).forPackage("com.example.any")
+        assertEquals(2, fallback.safeRegions.size)
     }
 
     @Test
@@ -170,9 +243,10 @@ class RulePackValidatorTest {
         assertTrue(fixture.excludeText.containsAll(global.excludeText))
         assertTrue(fixture.excludeText.size > global.excludeText.size)
 
-        // App override timing/safe region fall back to global values when not specified.
+        // App override timing/safe regions fall back to global values when not specified.
         assertEquals(global.timing(), fixture.timing())
-        assertEquals(global.safeRegion, fixture.safeRegion)
+        assertEquals(global.safeRegions, fixture.safeRegions)
+        assertEquals(2, global.safeRegions.size)
         assertNotNull(compiled.appOverridePackages())
         assertEquals(setOf("com.example.fixture"), compiled.appOverridePackages())
     }

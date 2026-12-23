@@ -15,6 +15,7 @@ import com.example.splashskipper.engine.ClickOutlet
 import com.example.splashskipper.engine.ClickPhase
 import com.example.splashskipper.engine.CoordinatorTiming
 import com.example.splashskipper.engine.GestureOutcomePolicy
+import com.example.splashskipper.engine.GestureSafetyPolicy
 import com.example.splashskipper.engine.GestureTerminal
 import com.example.splashskipper.engine.IntRect
 import com.example.splashskipper.engine.SafeRegion
@@ -39,7 +40,7 @@ data class ClickRequest(
     val candidate: ClickCandidate,
     val nodeRefs: List<AccessibilityNodeInfo>,
     val screen: ScreenInfo,
-    val safeRegion: SafeRegion,
+    val safeRegions: List<SafeRegion>,
     val allowGestureFallback: Boolean,
     val gestureStable: Boolean,
     /** True for the single gesture downgrade after ACTION_CLICK returned false. */
@@ -212,7 +213,14 @@ class ClickExecutor(
         }
         val nx = cx.toDouble() / screen.widthPx
         val ny = cy.toDouble() / screen.heightPx
-        if (!request.safeRegion.containsNormalized(nx, ny)) {
+        if (request.safeRegions.none { it.containsNormalized(nx, ny) }) {
+            failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
+            return
+        }
+        if (!GestureSafetyPolicy.isGestureAllowedAt(cx, cy, screen.widthPx, screen.heightPx)) {
+            // Bottom system-gesture strip (y > 0.95) or within 2% of the left/right edge: never
+            // synthesize a gesture there (would trigger system navigation). Node click outlets are
+            // handled before this path and remain available.
             failNow(ReasonCodes.UNCONFIRMED_CLICK_AREA)
             return
         }

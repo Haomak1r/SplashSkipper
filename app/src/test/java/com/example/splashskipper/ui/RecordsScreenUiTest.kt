@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.example.splashskipper.data.ReasonCodes
 import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.RecordsState
 import com.example.splashskipper.data.SkipRecord
@@ -26,6 +27,7 @@ import com.example.splashskipper.ui.components.weeklyStatsContentDescription
 import com.example.splashskipper.ui.screens.RecordsScreen
 import java.time.LocalDate
 import java.time.ZoneId
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -229,6 +231,47 @@ class RecordsScreenUiTest {
         rule.onNodeWithText("没有符合条件的记录").assertDoesNotExist()
         rule.onNodeWithTag("record_filter_ALL").assertIsSelected()
         rule.onNodeWithText("仅识别应用").assertExists()
+    }
+
+    @Test
+    fun nearMissDiagnosticsShowChineseReasonAndWeakTextRecordHasGoToSettings() {
+        val weakRecord = SkipRecord(
+            id = 10,
+            timestampMs = today.atTime(9, 30).atZone(zone).toInstant().toEpochMilli(),
+            packageName = pkgNoMatch,
+            result = RecordResult.NO_MATCH,
+            candidateType = "WEAK_TEXT",
+            reasonCode = ReasonCodes.WEAK_TEXT_SEEN,
+            region = "右上"
+        )
+        val outsideRecord = SkipRecord(
+            id = 11,
+            timestampMs = today.atTime(9, 20).atZone(zone).toInstant().toEpochMilli(),
+            packageName = pkgAbort,
+            result = RecordResult.NO_MATCH,
+            candidateType = "STRONG_TEXT",
+            reasonCode = ReasonCodes.NEAR_MISS_OUTSIDE_REGION,
+            region = "中部"
+        )
+        val opened = mutableListOf<String>()
+        rule.setContent {
+            MaterialTheme {
+                RecordsScreen(
+                    records = stateOf(listOf(weakRecord, outsideRecord)),
+                    appLabels = appLabels,
+                    onClearRecords = {},
+                    onGoToApps = {},
+                    onOpenWeakTextSettings = { opened += it }
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("发现只写「跳过」的按钮", substring = true).assertExists()
+        rule.onNodeWithText("发现疑似跳过按钮，但不在允许点击的区域（位置：中部）", substring = true).assertExists()
+        rule.onNodeWithText("去设置").assertExists()
+        rule.onNodeWithTag("record_open_weak_text_settings_10").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(pkgNoMatch), opened)
     }
 
     @Test

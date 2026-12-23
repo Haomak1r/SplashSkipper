@@ -44,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +97,11 @@ fun AppsScreen(
     onRemoveCustomText: (String, String) -> Unit = { _, _ -> },
     onSelectAllPreview: () -> Unit = {},
     onDisableAllAutoClick: () -> Unit = {},
-    onOpenDebugFixture: (() -> Unit)? = null
+    onSetAllowWeakText: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenDebugFixture: (() -> Unit)? = null,
+    /** When non-null, opens that app's "更多选项" dialog once the list is available. */
+    openOptionsPackage: String? = null,
+    onOpenOptionsHandled: () -> Unit = {}
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
@@ -104,6 +109,15 @@ fun AppsScreen(
     var showDisableAllConfirm by remember { mutableStateOf(false) }
     var pendingAutoApp by remember { mutableStateOf<LaunchableApp?>(null) }
     var optionsApp by remember { mutableStateOf<LaunchableApp?>(null) }
+
+    // "去设置" from a WEAK_TEXT_SEEN record navigates here with openOptionsPackage set.
+    LaunchedEffect(openOptionsPackage, appListState.initialLoading, appListState.apps) {
+        val pkg = openOptionsPackage ?: return@LaunchedEffect
+        if (appListState.initialLoading) return@LaunchedEffect
+        val target = appListState.apps.firstOrNull { it.packageName == pkg }
+        if (target != null) optionsApp = target
+        onOpenOptionsHandled()
+    }
     // Batch actions are unavailable while the app list is loading, failed, or empty.
     val batchEnabled = !appListState.initialLoading && !appListState.error && appListState.apps.isNotEmpty()
     // Computed at composition time (not cached) so 今天/昨天 stay correct across midnight.
@@ -393,6 +407,8 @@ fun AppsScreen(
             CustomTextsOverlay(
                 appLabel = app.label,
                 customTexts = config.customTexts,
+                allowWeakText = config.allowWeakText,
+                onToggleAllowWeakText = { allow -> onSetAllowWeakText(app.packageName, allow) },
                 onAdd = { text -> onAddCustomText(app.packageName, text) },
                 onRemove = { text -> onRemoveCustomText(app.packageName, text) },
                 onDismiss = { optionsApp = null }
@@ -482,6 +498,8 @@ fun AppsScreen(
 private fun CustomTextsOverlay(
     appLabel: String,
     customTexts: List<String>,
+    allowWeakText: Boolean,
+    onToggleAllowWeakText: (Boolean) -> Unit,
     onAdd: (String) -> Unit,
     onRemove: (String) -> Unit,
     onDismiss: () -> Unit
@@ -532,6 +550,36 @@ private fun CustomTextsOverlay(
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = allowWeakText,
+                                role = Role.Switch,
+                                onValueChange = onToggleAllowWeakText
+                            )
+                            .testTag("allow_weak_text_switch")
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "识别只写「跳过」的按钮",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurface
+                            )
+                            Text(
+                                text = "部分应用的跳过按钮只写「跳过」两字。开启后仍需先用「仅识别」验证一次。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(checked = allowWeakText, onCheckedChange = null)
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = "已添加的自定义文案（${customTexts.size}/${CustomTextRules.MAX_TEXTS}）",

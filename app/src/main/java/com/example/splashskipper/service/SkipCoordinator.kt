@@ -28,6 +28,8 @@ import com.example.splashskipper.engine.EngineConfig
 import com.example.splashskipper.engine.EvalOutcome
 import com.example.splashskipper.engine.ExtractionRetryState
 import com.example.splashskipper.engine.IntRect
+import com.example.splashskipper.engine.NearMiss
+import com.example.splashskipper.engine.NearMissGate
 import com.example.splashskipper.engine.NoMatchReason
 import com.example.splashskipper.engine.PendingArmPoll
 import com.example.splashskipper.engine.PendingArmState
@@ -46,7 +48,22 @@ import com.example.splashskipper.engine.TrackerEndRecordPolicy
 import com.example.splashskipper.engine.TrackerEvent
 import com.example.splashskipper.engine.VerificationPolicy
 import com.example.splashskipper.engine.withCustomTexts
+import com.example.splashskipper.engine.withUserWeakText
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Maps a near-miss gate to the persisted diagnostic reason code (NO_MATCH). Nodes of other
+ * packages and invisible/disabled nodes are not something the user could see or click, so they
+ * produce no persisted diagnostic record.
+ */
+internal fun nearMissDiagnosticReasonCode(gate: NearMissGate): String? = when (gate) {
+    NearMissGate.OUTSIDE_REGION -> ReasonCodes.NEAR_MISS_OUTSIDE_REGION
+    NearMissGate.TOO_LARGE -> ReasonCodes.NEAR_MISS_TOO_LARGE
+    NearMissGate.TOO_SMALL -> ReasonCodes.NEAR_MISS_TOO_SMALL
+    NearMissGate.DANGEROUS_CONTEXT -> ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT
+    NearMissGate.WEAK_TEXT_DISABLED -> ReasonCodes.WEAK_TEXT_SEEN
+    NearMissGate.INVISIBLE_OR_DISABLED, NearMissGate.WRONG_PACKAGE -> null
+}
 
 /**
  * Single-threaded actor that wires the AccessibilityService to the pure SessionTracker and
@@ -125,6 +142,7 @@ class SkipCoordinator internal constructor(
         val candidateType: CandidateType,
         val bounds: IntRect
     )
+    private data class PendingNearMiss(val sessionId: Long, val nearMiss: NearMiss)
 
     private val engineThread = HandlerThread("SplashSkipEngine").apply { start() }
     private val engineHandler: Handler = Handler(engineThread.looper) { msg ->
@@ -159,6 +177,8 @@ class SkipCoordinator internal constructor(
     private var clickTokenSeq = 0L
     private var lastObservation: CandidateObservation? = null
     private var pendingGesture: PendingGesture? = null
+    /** Highest-priority near miss seen in the current session; written once at session end. */
+    private var pendingNearMiss: PendingNearMiss? = null
     private var launcherPackage: String? = null
     private val pendingArm = PendingArmState()
     private val extractionRetry = ExtractionRetryState()
@@ -415,6 +435,7 @@ class SkipCoordinator internal constructor(
         engineHandler.removeMessages(MSG_TIMEOUT)
         lastObservation = null
         pendingGesture = null
+        pendingNearMiss = null
         extractionRetry.reset()
         scanBackoff.reset()
         val timeoutMsg = engineHandler.obtainMessage(MSG_TIMEOUT, started.sessionId)
@@ -424,6 +445,7 @@ class SkipCoordinator internal constructor(
     }
 
     private fun handleTrackerEnded(ended: TrackerEvent.Ended, now: Long) {
+        val nearMiss = pendingNearMiss?.takeIf { it.sessionId == ended.sessionId }?.nearMiss
         val gesture = pendingGesture?.takeIf { it.sessionId == ended.sessionId }
         if (gesture != null) pendingGesture = null
         val active = tracker.activeSession()
@@ -447,11 +469,20 @@ class SkipCoordinator internal constructor(
                 reasonCode = ReasonCodes.GESTURE_NOT_CONFIRMED
             )
         }
-        // Only MAX_SCANS_REACHED / AMBIGUOUS_TARGETS write NO_MATCH; timeouts, leaving foreground,
-        // screen off, interrupts, user stops and transient failures are silent.
-        TrackerEndRecordPolicy.noMatchReasonCode(ended.reason)?.let { code ->
-            recordNoMatchIfNeeded(ended.sessionId, ended.packageName, code)
+        // A session that ends in TIMEOUT / MAX_SCANS_REACHED / LEFT_FOREGROUND / SCREEN_OFF without
+        // any result record may write ONE privacy-safe near-miss diagnostic (never screen text).
+        // Without a near miss the A3 noise rules stay unchanged: only MAX_SCANS_REACHED writes
+        // NO_MATCH(MAX_SCANS_REACHED); plain timeouts and the other ends stay silent.
+        if (ended.reason in DIAGNOSTIC_END_REASONS &&
+            recordNearMissDiagnosticIfNeeded(ended.sessionId, ended.packageName, nearMiss)
+        ) {
+            // Diagnostic written instead of the generic NO_MATCH code.
+        } else {
+            TrackerEndRecordPolicy.noMatchReasonCode(ended.reason)?.let { code ->
+                recordNoMatchIfNeeded(ended.sessionId, ended.packageName, code)
+            }
         }
+        if (pendingNearMiss?.sessionId == ended.sessionId) pendingNearMiss = null
     }
 
     private fun handleTimeout(sessionId: Long) {
@@ -497,6 +528,7 @@ class SkipCoordinator internal constructor(
         engineHandler.removeMessages(MSG_TIMEOUT)
         lastObservation = null
         pendingGesture = null
+        pendingNearMiss = null
         extractionRetry.reset()
         scanBackoff.reset()
     }
@@ -529,20 +561,25 @@ class SkipCoordinator internal constructor(
                 ScanDenyReason.EXPIRED -> {
                     engineHandler.removeMessages(MSG_TIMEOUT)
                     val gesture = pendingGesture?.takeIf { it.sessionId == active.id }
+                    val nearMiss = pendingNearMiss?.takeIf { it.sessionId == active.id }?.nearMiss
                     if (gesture != null) {
                         finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
                     } else {
-                        // Plain window timeout is silent (no NO_MATCH record); just clear stale state.
+                        // Plain window timeout is silent unless a near miss was seen (one diagnostic).
+                        recordNearMissDiagnosticIfNeeded(active.id, active.packageName, nearMiss)
                         clearSessionStateIfNoNewerSession(null)
                     }
                 }
                 ScanDenyReason.MAX_SCANS_REACHED -> {
                     engineHandler.removeMessages(MSG_TIMEOUT)
                     val gesture = pendingGesture?.takeIf { it.sessionId == active.id }
+                    val nearMiss = pendingNearMiss?.takeIf { it.sessionId == active.id }?.nearMiss
                     if (gesture != null) {
                         finalizeGestureFailure(gesture, ReasonCodes.GESTURE_NOT_CONFIRMED, now)
                     } else {
-                        recordNoMatchIfNeeded(active.id, active.packageName, ReasonCodes.MAX_SCANS_REACHED)
+                        if (!recordNearMissDiagnosticIfNeeded(active.id, active.packageName, nearMiss)) {
+                            recordNoMatchIfNeeded(active.id, active.packageName, ReasonCodes.MAX_SCANS_REACHED)
+                        }
                         clearSessionStateIfNoNewerSession(null)
                     }
                 }
@@ -624,6 +661,12 @@ class SkipCoordinator internal constructor(
             is EvalOutcome.NoMatch -> {
                 success.nodeRefs.clear()
                 lastObservation = null
+                outcome.nearMiss?.let { nearMiss ->
+                    val current = pendingNearMiss
+                    if (current == null || current.sessionId != session.id || nearMiss.priority > current.nearMiss.priority) {
+                        pendingNearMiss = PendingNearMiss(session.id, nearMiss)
+                    }
+                }
                 when (outcome.reason) {
                     NoMatchReason.NO_CANDIDATE -> {
                         if (gesture != null) {
@@ -665,6 +708,9 @@ class SkipCoordinator internal constructor(
         gesture: PendingGesture?
     ) {
         val appCfg = appConfigs[session.packageName] ?: AppConfig()
+        // A real candidate ends the near-miss diagnostic for this session; its own outcome record
+        // (preview match / click / failure) is written instead and takes precedence via outcomeWritten.
+        pendingNearMiss = null
         val gate = ActionGatePolicy.decide(
             selected = appCfg.selected,
             autoClick = appCfg.autoClick,
@@ -740,7 +786,7 @@ class SkipCoordinator internal constructor(
             candidate = candidate,
             nodeRefs = refs,
             screen = screen,
-            safeRegion = rules.safeRegion,
+            safeRegions = rules.safeRegions,
             allowGestureFallback = engineConfig.allowGestureFallback,
             gestureStable = stable,
             gestureOnly = false
@@ -806,7 +852,7 @@ class SkipCoordinator internal constructor(
             candidate = candidate,
             nodeRefs = refs,
             screen = screen,
-            safeRegion = rules.safeRegion,
+            safeRegions = rules.safeRegions,
             allowGestureFallback = engineConfig.allowGestureFallback,
             gestureStable = true,
             gestureOnly = true
@@ -1062,12 +1108,16 @@ class SkipCoordinator internal constructor(
      */
     /**
      * Effective rules for one package: the static compiled pack extended with that app's
-     * user-defined custom texts (weak literal rules, never applied to any other package).
+     * user-defined settings only — the per-app weak-label switch (allowWeakText = pack allows ||
+     * app setting allows, never applied to any other package) and custom texts (weak literal
+     * rules). Hard gates and the preview-confirmation requirement are unchanged.
      */
     private fun rulesFor(packageName: String): EffectiveRules {
         val base = container.ruleRepository.loaded.compiled.forPackage(packageName)
-        val customTexts = appConfigs[packageName]?.customTexts.orEmpty()
-        return if (customTexts.isEmpty()) base else base.withCustomTexts(customTexts)
+        val cfg = appConfigs[packageName]
+        val withWeak = base.withUserWeakText(cfg?.allowWeakText == true)
+        val customTexts = cfg?.customTexts.orEmpty()
+        return if (customTexts.isEmpty()) withWeak else withWeak.withCustomTexts(customTexts)
     }
 
     private fun maybeShowToast(packageName: String, result: RecordResult, reasonCode: String?) {
@@ -1084,6 +1134,7 @@ class SkipCoordinator internal constructor(
     }
 
     private fun abortSession(session: ActiveSession, code: String, now: Long) {
+        pendingNearMiss = null
         if (outcomeWritten.add(session.id)) {
             pruneOutcomeIds()
             writeRecord(
@@ -1101,14 +1152,16 @@ class SkipCoordinator internal constructor(
         result: RecordResult,
         ruleId: String? = null,
         candidateType: String? = null,
-        reasonCode: String? = null
+        reasonCode: String? = null,
+        region: String? = null
     ): Long {
         val record = recordFactory.create(
             packageName = packageName,
             result = result,
             ruleId = ruleId,
             candidateType = candidateType,
-            reasonCode = reasonCode
+            reasonCode = reasonCode,
+            region = region
         )
         container.recordsRepository.enqueueAdd(record)
         return record.id
@@ -1167,6 +1220,28 @@ class SkipCoordinator internal constructor(
         )
     }
 
+    /**
+     * Writes at most one NO_MATCH diagnostic record per session (via [outcomeWritten]) when a
+     * skip-like candidate was rejected by a hard gate. Only the gate code, candidate type and
+     * 3x3 grid cell are stored — never any screen text. Returns true when a record was written.
+     */
+    private fun recordNearMissDiagnosticIfNeeded(sessionId: Long, packageName: String, nearMiss: NearMiss?): Boolean {
+        if (nearMiss == null) return false
+        val code = nearMissReasonCode(nearMiss.gate) ?: return false
+        if (!outcomeWritten.add(sessionId)) return false
+        pruneOutcomeIds()
+        writeRecord(
+            packageName = packageName,
+            result = RecordResult.NO_MATCH,
+            candidateType = nearMiss.candidateType.name,
+            reasonCode = code,
+            region = nearMiss.region
+        )
+        return true
+    }
+
+    private fun nearMissReasonCode(gate: NearMissGate): String? = nearMissDiagnosticReasonCode(gate)
+
     private fun pruneOutcomeIds() {
         while (outcomeWritten.size > MAX_TRACKED_SESSIONS) {
             val first = outcomeWritten.first()
@@ -1202,6 +1277,7 @@ class SkipCoordinator internal constructor(
         inFlightClick = null
         lastObservation = null
         pendingGesture = null
+        pendingNearMiss = null
         pendingArm.clear()
         tracker.onServiceStopped(timeSource.nowMs())
     }
@@ -1232,5 +1308,13 @@ class SkipCoordinator internal constructor(
 
         const val TIMEOUT_MARGIN_MS = 5L
         const val MAX_TRACKED_SESSIONS = 32
+
+        /** Session end reasons that may persist one near-miss diagnostic when nothing else was recorded. */
+        val DIAGNOSTIC_END_REASONS = setOf(
+            EndReason.TIMEOUT,
+            EndReason.MAX_SCANS_REACHED,
+            EndReason.LEFT_FOREGROUND,
+            EndReason.SCREEN_OFF
+        )
     }
 }

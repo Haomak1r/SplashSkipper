@@ -17,8 +17,22 @@ fun candidateTypeLabel(code: String?): String? = when (code) {
     else -> code
 }
 
-fun reasonCodeLabel(code: String?): String? = when (code) {
+/**
+ * Chinese label for a stored reason code. [region] is the optional coarse 3x3 grid cell stored
+ * with near-miss diagnostics (e.g. "右下"); it is only used by NEAR_MISS_OUTSIDE_REGION.
+ */
+fun reasonCodeLabel(code: String?, region: String? = null): String? = when (code) {
     null -> null
+    ReasonCodes.NEAR_MISS_OUTSIDE_REGION ->
+        if (region.isNullOrBlank()) {
+            "发现疑似跳过按钮，但不在允许点击的区域"
+        } else {
+            "发现疑似跳过按钮，但不在允许点击的区域（位置：$region）"
+        }
+    ReasonCodes.NEAR_MISS_TOO_LARGE -> "发现疑似跳过按钮，但尺寸过大"
+    ReasonCodes.NEAR_MISS_TOO_SMALL -> "发现疑似跳过按钮，但尺寸过小"
+    ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT -> "发现疑似跳过按钮，但周围包含需谨慎的内容"
+    ReasonCodes.WEAK_TEXT_SEEN -> "发现只写「跳过」的按钮。可在应用行的「更多选项」中开启弱文案识别，并先用仅识别验证"
     ReasonCodes.PREVIEW_MODE -> "预览模式，只识别不点击"
     ReasonCodes.WEAK_RULE_NEEDS_PREVIEW -> "弱规则首次识别，先确认一次"
     ReasonCodes.WINDOW_EXPIRED -> "启动窗口内未发现跳过按钮"
@@ -53,7 +67,7 @@ fun reasonCodeLabel(code: String?): String? = when (code) {
 fun recordDetailLine(record: SkipRecord): String? {
     val parts = listOfNotNull(
         record.candidateType?.let { candidateTypeLabel(it) },
-        record.reasonCode?.let { reasonCodeLabel(it) }
+        record.reasonCode?.let { reasonCodeLabel(it, record.region) }
     )
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -66,5 +80,6 @@ fun recordRawDetails(record: SkipRecord, appLabel: String): String = buildString
     appendLine("规则 ID：${record.ruleId ?: "—"}")
     appendLine("候选类型：${record.candidateType ?: "—"}")
     appendLine("原因代码：${record.reasonCode ?: "—"}")
+    appendLine("所在区域：${record.region ?: "—"}")
     append("记录 ID：${record.id}")
 }

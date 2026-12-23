@@ -50,6 +50,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.splashskipper.data.ReasonCodes
+import com.example.splashskipper.data.RecordResult
 import com.example.splashskipper.data.RecordsRepository
 import com.example.splashskipper.data.RecordsState
 import com.example.splashskipper.data.SkipRecord
@@ -78,7 +80,8 @@ fun RecordsScreen(
     appLabels: Map<String, String>,
     onClearRecords: () -> Unit,
     onGoToApps: () -> Unit,
-    onExportRecords: (Uri) -> Unit = {}
+    onExportRecords: (Uri) -> Unit = {},
+    onOpenWeakTextSettings: (String) -> Unit = {}
 ) {
     var showClearConfirm by remember { mutableStateOf(false) }
     var showExplain by rememberSaveable { mutableStateOf(false) }
@@ -178,7 +181,7 @@ fun RecordsScreen(
                     ExplainLine("仅匹配", "识别到候选但没有点击（预览模式，或弱规则尚待预览验证）。")
                     ExplainLine("点击已派发", "系统已接受点击动作，不代表广告一定已经消失。")
                     ExplainLine("点击后按钮消失", "点击后做了一次只读复核，确认原候选已消失。")
-                    ExplainLine("未匹配", "达到扫描上限仍未确认，或发现多个相似按钮而放弃。")
+                    ExplainLine("未匹配", "达到扫描上限仍未确认、发现多个相似按钮而放弃，或发现疑似跳过按钮但被安全门槛拒绝时的诊断原因（只记录门槛类型、候选类型与九宫格位置，不保存任何屏幕文字）。")
                     ExplainLine("安全中止", "因敏感页面、只能点击全屏区域、界面结构异常等原因主动放弃；同一应用连续无法读取时只提示一次。")
                     ExplainLine("点击失败", "点击动作未能派发、被系统取消/拒绝，或重扫后按钮位置不稳定而放弃，不会循环重试。")
                     Spacer(Modifier.height(4.dp))
@@ -322,12 +325,27 @@ fun RecordsScreen(
                                 tonalElevation = 0.dp,
                                 border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
                             ) {
-                                RecordRow(
-                                    record = record,
-                                    appLabel = appLabels[record.packageName] ?: record.packageName,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
-                                    onLongClick = { rawRecord = record }
-                                )
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    RecordRow(
+                                        record = record,
+                                        appLabel = appLabels[record.packageName] ?: record.packageName,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                                        onLongClick = { rawRecord = record }
+                                    )
+                                    if (record.result == RecordResult.NO_MATCH &&
+                                        record.reasonCode == ReasonCodes.WEAK_TEXT_SEEN
+                                    ) {
+                                        TextButton(
+                                            onClick = { onOpenWeakTextSettings(record.packageName) },
+                                            modifier = Modifier
+                                                .align(Alignment.End)
+                                                .padding(end = 6.dp)
+                                                .testTag("record_open_weak_text_settings_${record.id}")
+                                        ) {
+                                            Text("去设置")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

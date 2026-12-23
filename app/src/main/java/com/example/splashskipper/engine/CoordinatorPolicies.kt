@@ -135,6 +135,27 @@ object VerificationPolicy {
     }
 }
 
+/**
+ * Extra safety bound for synthetic gesture taps (`dispatchGesture`): never tap in the bottom 5%
+ * strip (y > 0.95, system gesture navigation / home indicator area) or within 2% of the left /
+ * right screen edge (back gesture zones). Such candidates may still be clicked through the node
+ * click outlet (ACTION_CLICK); only the gesture path is restricted.
+ */
+object GestureSafetyPolicy {
+    const val MAX_CENTER_Y_NORMALIZED = 0.95
+    const val MIN_HORIZONTAL_EDGE_MARGIN_NORMALIZED = 0.02
+
+    fun isGestureAllowedAt(centerX: Int, centerY: Int, screenWidthPx: Int, screenHeightPx: Int): Boolean {
+        if (screenWidthPx <= 0 || screenHeightPx <= 0) return false
+        val nx = centerX.toDouble() / screenWidthPx
+        val ny = centerY.toDouble() / screenHeightPx
+        if (ny > MAX_CENTER_Y_NORMALIZED) return false
+        if (nx < MIN_HORIZONTAL_EDGE_MARGIN_NORMALIZED) return false
+        if (nx > 1.0 - MIN_HORIZONTAL_EDGE_MARGIN_NORMALIZED) return false
+        return true
+    }
+}
+
 enum class GestureTerminal { COMPLETED, CANCELLED, TIMEOUT, REJECTED }
 
 data class GestureOutcome(val dispatched: Boolean, val failureReason: String?)

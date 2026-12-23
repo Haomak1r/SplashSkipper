@@ -25,7 +25,7 @@ fun recordSummaryStatus(record: SkipRecord): String = when (record.result) {
     RecordResult.CLICK_VERIFIED_GONE -> "已跳过"
     RecordResult.CLICK_DISPATCHED -> "点击已派发"
     RecordResult.MATCH_ONLY -> "仅匹配（未点击）"
-    RecordResult.NO_MATCH -> record.reasonCode?.let { reasonCodeLabel(it) } ?: "未匹配"
+    RecordResult.NO_MATCH -> record.reasonCode?.let { reasonCodeLabel(it, record.region) } ?: "未匹配"
     RecordResult.SAFE_ABORT -> "安全中止"
     RecordResult.CLICK_FAILED -> "点击失败"
 }

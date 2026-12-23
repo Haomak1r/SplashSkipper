@@ -29,7 +29,10 @@ data class AppOverrideDto(
     val scanThrottleMs: Long? = null,
     val maxScans: Int? = null,
     val cooldownMs: Long? = null,
+    /** Legacy single safe region; used only when [safeRegions] is absent. */
     val safeRegion: SafeRegionDto? = null,
+    /** 1..8 normalized safe regions; takes precedence over legacy [safeRegion] when present. */
+    val safeRegions: List<SafeRegionDto>? = null,
     val strongText: List<String> = emptyList(),
     val weakText: List<String> = emptyList(),
     val descriptions: List<String> = emptyList(),
@@ -50,7 +53,10 @@ data class RulePackDto(
     val cooldownMs: Long = 5000L,
     val minScore: Int,
     val allowWeakText: Boolean,
-    val safeRegion: SafeRegionDto,
+    /** Legacy single safe region; used only when [safeRegions] is absent. */
+    val safeRegion: SafeRegionDto? = null,
+    /** 1..8 normalized safe regions; takes precedence over legacy [safeRegion] when present. */
+    val safeRegions: List<SafeRegionDto>? = null,
     val strongText: List<String>,
     val weakText: List<String>,
     val descriptions: List<String>,
@@ -69,6 +75,7 @@ object RulePackValidator {
     const val MAX_LITERAL_LENGTH = 32
     const val MAX_LITERALS_PER_LIST = 64
     const val MAX_PACKAGE_NAME_LENGTH = 128
+    const val MAX_SAFE_REGIONS = 8
 
     // Conservative, calibratable initial ranges.
     const val MIN_LAUNCH_WINDOW_MS = 1000L
@@ -116,7 +123,14 @@ object RulePackValidator {
         validateRange("maxScans", dto.maxScans.toLong(), MIN_MAX_SCANS.toLong(), MAX_MAX_SCANS.toLong(), errors)
         validateRange("cooldownMs", dto.cooldownMs, MIN_COOLDOWN_MS, MAX_COOLDOWN_MS, errors)
         if (dto.minScore !in MIN_SCORE_RANGE) errors += "minScore must be in ${MIN_SCORE_RANGE.first}..${MIN_SCORE_RANGE.last}"
-        validateSafeRegion("safeRegion", dto.safeRegion, errors)
+        // safeRegions takes precedence when both fields are present; the legacy safeRegion is
+        // accepted alone as a one-element list.
+        if (dto.safeRegions != null) {
+            validateSafeRegions("safeRegions", dto.safeRegions, errors)
+        } else if (dto.safeRegion == null) {
+            errors += "safeRegion or safeRegions is required"
+        }
+        dto.safeRegion?.let { validateSafeRegion("safeRegion", it, errors) }
         validatePatterns("strongText", dto.strongText, errors)
         validatePatterns("weakText", dto.weakText, errors)
         validatePatterns("descriptions", dto.descriptions, errors)
@@ -137,6 +151,7 @@ object RulePackValidator {
             app.maxScans?.let { validateRange("$p.maxScans", it.toLong(), MIN_MAX_SCANS.toLong(), MAX_MAX_SCANS.toLong(), errors) }
             app.cooldownMs?.let { validateRange("$p.cooldownMs", it, MIN_COOLDOWN_MS, MAX_COOLDOWN_MS, errors) }
             app.minScore?.let { if (it !in MIN_SCORE_RANGE) errors += "$p.minScore must be in ${MIN_SCORE_RANGE.first}..${MIN_SCORE_RANGE.last}" }
+            app.safeRegions?.let { validateSafeRegions("$p.safeRegions", it, errors) }
             app.safeRegion?.let { validateSafeRegion("$p.safeRegion", it, errors) }
             validatePatterns("$p.strongText", app.strongText, errors)
             validatePatterns("$p.weakText", app.weakText, errors)
@@ -150,6 +165,18 @@ object RulePackValidator {
 
     private fun validateRange(name: String, value: Long, min: Long, max: Long, errors: MutableList<String>) {
         if (value < min || value > max) errors += "$name=$value out of range $min..$max"
+    }
+
+    private fun validateSafeRegions(name: String, regions: List<SafeRegionDto>, errors: MutableList<String>) {
+        if (regions.isEmpty()) {
+            errors += "$name must contain at least 1 region"
+            return
+        }
+        if (regions.size > MAX_SAFE_REGIONS) {
+            errors += "$name exceeds $MAX_SAFE_REGIONS regions"
+            return
+        }
+        regions.forEachIndexed { i, r -> validateSafeRegion("$name[$i]", r, errors) }
     }
 
     private fun validateSafeRegion(name: String, r: SafeRegionDto, errors: MutableList<String>) {
@@ -241,17 +268,25 @@ object FallbackRulePack {
         cooldownMs = SessionTracker.MIN_CLICK_COOLDOWN_MS,
         minScore = 65,
         allowWeakText = false,
-        safeRegion = SafeRegionDto(left = 0.5, top = 0.0, right = 1.0, bottom = 0.3),
+        safeRegion = null,
+        safeRegions = listOf(
+            SafeRegionDto(left = 0.5, top = 0.0, right = 1.0, bottom = 0.3),
+            SafeRegionDto(left = 0.5, top = 0.60, right = 1.0, bottom = 0.97)
+        ),
         strongText = listOf(
             "^跳过(?:开屏|启动)?广告$",
             "^跳过(?:开屏|启动)?广告\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
             "^跳过\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
-            "^[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?\\s*跳过(?:广告)?$"
+            "^[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?\\s*跳过(?:广告)?$",
+            "^跳过\\s*[•·|｜]\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?$",
+            "^跳过(?:广告)?\\s*[>›»→]\\s*$"
         ),
         weakText = emptyList(),
         descriptions = listOf(
             "^跳过(?:开屏|启动)?广告$",
-            "^跳过\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$"
+            "^跳过\\s*[（(]?\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?\\s*[）)]?$",
+            "^跳过\\s*[•·|｜]\\s*(?:[1-9]|[12][0-9]|30)\\s*(?:s|秒)?$",
+            "^跳过(?:广告)?\\s*[>›»→]\\s*$"
         ),
         viewIds = emptyList(),
         negativeText = listOf(

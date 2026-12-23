@@ -8,6 +8,7 @@ import com.example.splashskipper.data.ReasonCodes
 import com.example.splashskipper.di.AppContainer
 import com.example.splashskipper.engine.CoordinatorTiming
 import com.example.splashskipper.engine.IntRect
+import com.example.splashskipper.engine.NearMissGate
 import com.example.splashskipper.engine.NodeClass
 import com.example.splashskipper.engine.ScreenInfo
 import com.example.splashskipper.engine.TimeSource
@@ -562,6 +563,279 @@ class SkipCoordinatorTest {
         Thread.sleep(150L)
         assertTrue("custom text configured for another app must not click", runner.requests.isEmpty())
         assertTrue("custom text configured for another app must not match", container!!.recordsRepository.state.value.records.isEmpty())
+    }
+
+    // ---------------------------------------------------------------- B near-miss diagnostics
+
+    private fun nodeSnapshot(vararg buttons: Pair<String, IntRect>, pkg: String = target): UiSnapshot {
+        val screen = ScreenInfo(widthPx = 1080, heightPx = 2400, density = 3.0f)
+        val root = UiNode(
+            index = 0, parentIndex = null, childIndices = buttons.indices.map { it + 1 }, depth = 0,
+            packageName = pkg, className = "android.widget.FrameLayout", nodeClass = NodeClass.CONTAINER,
+            text = "", description = "", viewId = "", visibleToUser = true, enabled = true,
+            clickable = false, editable = false, password = false,
+            bounds = IntRect(0, 0, 1080, 2400), isRoot = true
+        )
+        val nodes = ArrayList<UiNode>()
+        nodes.add(root)
+        buttons.forEachIndexed { i, (text, bounds) ->
+            nodes.add(
+                UiNode(
+                    index = i + 1, parentIndex = 0, childIndices = emptyList(), depth = 1,
+                    packageName = pkg, className = "android.widget.Button", nodeClass = NodeClass.BUTTON,
+                    text = text, description = "", viewId = "", visibleToUser = true, enabled = true,
+                    clickable = true, editable = false, password = false, bounds = bounds
+                )
+            )
+        }
+        return UiSnapshot(rootPackage = pkg, screen = screen, nodes = nodes)
+    }
+
+    @Test
+    fun nearMissDiagnosticIsWrittenOnceOnTimeoutWithoutScreenText() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "first scan evaluated") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(150L)
+        assertTrue("weak label must not click with global rules", runner.requests.isEmpty())
+        assertTrue("diagnostic is deferred until the session ends", container!!.recordsRepository.state.value.records.isEmpty())
+
+        nowRef.addAndGet(7_005L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
+        val repo = container!!.recordsRepository
+        waitUntil(description = "WEAK_TEXT_SEEN diagnostic record") {
+            repo.state.value.records.any { it.result == RecordResult.NO_MATCH && it.reasonCode == ReasonCodes.WEAK_TEXT_SEEN }
+        }
+        Thread.sleep(150L)
+        val records = repo.state.value.records
+        assertEquals(1, records.size)
+        val record = records.single()
+        assertEquals(RecordResult.NO_MATCH, record.result)
+        assertEquals(ReasonCodes.WEAK_TEXT_SEEN, record.reasonCode)
+        assertEquals("WEAK_TEXT", record.candidateType)
+        assertEquals("右上", record.region)
+        assertEquals(target, record.packageName)
+        assertEquals(null, record.ruleId)
+        // No screen text can appear in any stored field.
+        val storedFields = listOf(
+            record.packageName, record.candidateType.orEmpty(), record.reasonCode.orEmpty(),
+            record.region.orEmpty(), record.ruleId.orEmpty()
+        )
+        for (field in storedFields) {
+            assertFalse("record must not contain button text: $field", field.contains("跳过"))
+            assertFalse("record must not contain button text: $field", field.contains("关闭"))
+        }
+    }
+
+    @Test
+    fun nearMissDiagnosticIsSkippedWhenRealCandidateIsHandledLater() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "near-miss scan") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(150L)
+        assertTrue(runner.requests.isEmpty())
+
+        // The real strong skip button appears later in the same session (past the 150ms scan throttle).
+        nowRef.addAndGet(200L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200L))
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过广告"))
+        sendContent(target)
+        waitUntil(description = "strong candidate click request") { runner.requests.size == 1 }
+        val repo = container!!.recordsRepository
+        waitUntil(description = "CLICK_DISPATCHED record") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED }
+        }
+        // Advance well past the launch window: no diagnostic record is added.
+        nowRef.addAndGet(8_000L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(8_100L))
+        Thread.sleep(250L)
+        val records = repo.state.value.records
+        assertEquals(1, records.size)
+        assertEquals(RecordResult.CLICK_DISPATCHED, records.single().result)
+        assertTrue(records.none { it.result == RecordResult.NO_MATCH })
+    }
+
+    @Test
+    fun plainTimeoutWithoutNearMissStaysSilent() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, includeButton = false))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "first scan") { gateway.scanRootCalls.get() >= 1 }
+        nowRef.addAndGet(7_005L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
+        Thread.sleep(300L)
+        assertTrue(container!!.recordsRepository.state.value.records.isEmpty())
+    }
+
+    @Test
+    fun multipleNearMissesInOneSessionWriteSingleHighestPriorityRecord() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(settingsFor(target))
+        waitUntil(description = "engine settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        // Strong skip button outside both safe regions (left-top) + weak "跳过" inside top-right.
+        gateway.scan = rootedScan(
+            target,
+            nodeSnapshot(
+                "跳过广告" to IntRect(100, 120, 260, 190),
+                "跳过" to IntRect(820, 120, 1040, 240)
+            )
+        )
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "scan evaluated") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(120L)
+        nowRef.addAndGet(7_005L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
+        val repo = container!!.recordsRepository
+        waitUntil(description = "diagnostic record") {
+            repo.state.value.records.any { it.result == RecordResult.NO_MATCH }
+        }
+        Thread.sleep(200L)
+        val records = repo.state.value.records
+        assertEquals(1, records.size)
+        val record = records.single()
+        assertEquals(ReasonCodes.NEAR_MISS_OUTSIDE_REGION, record.reasonCode)
+        assertEquals("STRONG_TEXT", record.candidateType)
+        assertEquals("左上", record.region)
+        assertTrue(runner.requests.isEmpty())
+    }
+
+    @Test
+    fun everyNearMissGateMapsToItsPersistedDiagnosticReasonCode() {
+        assertEquals(ReasonCodes.NEAR_MISS_OUTSIDE_REGION, nearMissDiagnosticReasonCode(NearMissGate.OUTSIDE_REGION))
+        assertEquals(ReasonCodes.NEAR_MISS_TOO_LARGE, nearMissDiagnosticReasonCode(NearMissGate.TOO_LARGE))
+        assertEquals(ReasonCodes.NEAR_MISS_TOO_SMALL, nearMissDiagnosticReasonCode(NearMissGate.TOO_SMALL))
+        assertEquals(ReasonCodes.NEAR_MISS_DANGEROUS_CONTEXT, nearMissDiagnosticReasonCode(NearMissGate.DANGEROUS_CONTEXT))
+        assertEquals(ReasonCodes.WEAK_TEXT_SEEN, nearMissDiagnosticReasonCode(NearMissGate.WEAK_TEXT_DISABLED))
+        assertEquals(null, nearMissDiagnosticReasonCode(NearMissGate.INVISIBLE_OR_DISABLED))
+        assertEquals(null, nearMissDiagnosticReasonCode(NearMissGate.WRONG_PACKAGE))
+    }
+
+    // ---------------------------------------------------------------- C per-app weak text switch
+
+    @Test
+    fun appAllowWeakTextNeedsOnePreviewMatchThenClicksBareSkipLabel() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner().apply {
+            responder = { _, callback ->
+                callback(ClickOutcome(true, ClickMethod.ACTION_CLICK_SELF, null, 1L))
+            }
+        }
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(
+            AppSettings(
+                consentAccepted = true,
+                consentVersion = 2,
+                masterEnabled = true,
+                apps = mapOf(
+                    target to AppConfig(
+                        selected = true,
+                        autoClick = true,
+                        everMatchedInPreview = false,
+                        allowWeakText = true
+                    )
+                )
+            )
+        )
+        waitUntil(description = "weak settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
+        sendWindow(target, "SplashActivity")
+        val repo = container!!.recordsRepository
+        waitUntil(description = "weak preview record") {
+            repo.state.value.records.any { it.result == RecordResult.MATCH_ONLY && it.packageName == target }
+        }
+        val preview = repo.state.value.records.first { it.result == RecordResult.MATCH_ONLY }
+        assertEquals(ReasonCodes.WEAK_RULE_NEEDS_PREVIEW, preview.reasonCode)
+        assertEquals("WEAK_TEXT", preview.candidateType)
+        assertTrue("weak label must not click before a preview match", runner.requests.isEmpty())
+
+        // Next launch after the preview confirmation: the same bare "跳过" is clicked.
+        nowRef.addAndGet(901L)
+        sendWindow(launcher, "LauncherActivity")
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "weak click request") { runner.requests.size == 1 }
+        val request = runner.requests[0]
+        assertEquals("WEAK_TEXT", request.candidate.candidateType.name)
+        assertTrue(request.candidate.isWeak)
+        assertEquals(50, request.candidate.score)
+        waitUntil(description = "weak click dispatched record") {
+            repo.state.value.records.any { it.result == RecordResult.CLICK_DISPATCHED && it.packageName == target }
+        }
+    }
+
+    @Test
+    fun appAllowWeakTextOffDoesNotMatchBareSkipLabel() {
+        val gateway = FakeGateway().apply { launcherPkg = launcher }
+        val runner = FakeClickRunner()
+        val c = newCoordinator(gateway, runner)
+        c.onSettingsChanged(
+            AppSettings(
+                consentAccepted = true,
+                consentVersion = 2,
+                masterEnabled = true,
+                apps = mapOf(
+                    target to AppConfig(
+                        selected = true,
+                        autoClick = true,
+                        everMatchedInPreview = true,
+                        allowWeakText = false
+                    )
+                )
+            )
+        )
+        waitUntil(description = "settings applied") {
+            gateway.applied.isNotEmpty() && gateway.applied.last().contains(target)
+        }
+        gateway.rootPkg = target
+        gateway.scan = rootedScan(target, buildSnapshot(target, buttonText = "跳过"))
+        sendWindow(target, "SplashActivity")
+        waitUntil(description = "scan evaluated") { gateway.scanRootCalls.get() >= 1 }
+        Thread.sleep(200L)
+        assertTrue("bare 跳过 must not match when weak switch is off", runner.requests.isEmpty())
+
+        // Session end records only the privacy-safe weak-text diagnostic, never a click.
+        nowRef.addAndGet(7_005L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(7_100L))
+        val repo = container!!.recordsRepository
+        waitUntil(description = "WEAK_TEXT_SEEN diagnostic") {
+            repo.state.value.records.any { it.reasonCode == ReasonCodes.WEAK_TEXT_SEEN }
+        }
+        assertTrue(repo.state.value.records.none { it.result == RecordResult.CLICK_DISPATCHED })
+        assertTrue(runner.requests.isEmpty())
     }
 
     private class FakeGateway : CoordinatorGateway {

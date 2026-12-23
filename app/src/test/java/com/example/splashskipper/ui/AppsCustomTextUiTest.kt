@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -148,5 +150,97 @@ class AppsCustomTextUiTest {
         rule.onNodeWithTag("custom_texts_close").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("「应用A」的更多选项").assertDoesNotExist()
+    }
+
+    @Test
+    fun moreOptionsDialogTogglesWeakTextRecognitionRow() {
+        val settingsState = mutableStateOf(
+            AppSettings(
+                consentAccepted = true,
+                masterEnabled = true,
+                apps = mapOf("com.example.a" to AppConfig(selected = true, everMatchedInPreview = true))
+            )
+        )
+        val allowCalls = mutableListOf<Pair<String, Boolean>>()
+        val iconLoader = AppIconLoader(rule.activity)
+
+        rule.setContent {
+            MaterialTheme {
+                AppsScreen(
+                    appListState = AppListState(
+                        initialLoading = false,
+                        refreshing = false,
+                        apps = listOf(appA),
+                        error = false
+                    ),
+                    settings = settingsState.value,
+                    unsupportedPackages = emptySet(),
+                    lastRecords = emptyMap(),
+                    iconLoader = iconLoader,
+                    onRefresh = {},
+                    onToggleSelected = { _, _ -> },
+                    onSetAutoClick = { _, _ -> },
+                    onClearAll = {},
+                    onSetAllowWeakText = { pkg, allow ->
+                        allowCalls += pkg to allow
+                        val cur = settingsState.value.apps[pkg] ?: AppConfig()
+                        settingsState.value = settingsState.value.copy(
+                            apps = settingsState.value.apps + (pkg to cur.copy(allowWeakText = allow))
+                        )
+                    },
+                    onOpenDebugFixture = null
+                )
+            }
+        }
+
+        rule.onNodeWithContentDescription("更多选项：应用A").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("识别只写「跳过」的按钮").assertIsDisplayed()
+        rule.onNodeWithText("部分应用的跳过按钮只写「跳过」两字。开启后仍需先用「仅识别」验证一次。").assertIsDisplayed()
+        rule.onNodeWithTag("allow_weak_text_switch").assertIsOff()
+
+        // The whole row is tappable and toggles the per-app switch.
+        rule.onNodeWithTag("allow_weak_text_switch").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("com.example.a" to true), allowCalls)
+        rule.onNodeWithTag("allow_weak_text_switch").assertIsOn()
+        assertTrue(settingsState.value.apps.getValue("com.example.a").allowWeakText)
+
+        rule.onNodeWithTag("allow_weak_text_switch").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("com.example.a" to true, "com.example.a" to false), allowCalls)
+        rule.onNodeWithTag("allow_weak_text_switch").assertIsOff()
+    }
+
+    @Test
+    fun openOptionsPackageOpensThatAppsMoreOptionsDialog() {
+        var handled = 0
+        val iconLoader = AppIconLoader(rule.activity)
+        rule.setContent {
+            MaterialTheme {
+                AppsScreen(
+                    appListState = AppListState(
+                        initialLoading = false,
+                        refreshing = false,
+                        apps = listOf(appA),
+                        error = false
+                    ),
+                    settings = AppSettings(consentAccepted = true, masterEnabled = true),
+                    unsupportedPackages = emptySet(),
+                    lastRecords = emptyMap(),
+                    iconLoader = iconLoader,
+                    onRefresh = {},
+                    onToggleSelected = { _, _ -> },
+                    onSetAutoClick = { _, _ -> },
+                    onClearAll = {},
+                    onOpenDebugFixture = null,
+                    openOptionsPackage = "com.example.a",
+                    onOpenOptionsHandled = { handled++ }
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("「应用A」的更多选项").assertIsDisplayed()
+        assertEquals(1, handled)
     }
 }

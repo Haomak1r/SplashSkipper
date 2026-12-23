@@ -100,6 +100,37 @@ class SettingsBackupTest {
     }
 
     @Test
+    fun allowWeakTextIsExportedImportedAndOptionalForOlderBackups() {
+        val settings = AppSettings(
+            masterEnabled = true,
+            apps = mapOf(
+                "com.example.a" to AppConfig(selected = true, autoClick = false, allowWeakText = true),
+                "com.example.b" to AppConfig(selected = true, autoClick = true, allowWeakText = false)
+            )
+        )
+        val json = SettingsBackup.toJson(settings)
+        assertTrue(json.contains("\"allowWeakText\": true"))
+        assertTrue(json.contains("\"allowWeakText\": false"))
+        val parsed = SettingsBackup.parse(json)
+        assertTrue(parsed is BackupParseResult.Valid)
+        val backup = (parsed as BackupParseResult.Valid).backup
+        assertTrue(backup.apps.getValue("com.example.a").allowWeakText)
+        assertFalse(backup.apps.getValue("com.example.b").allowWeakText)
+        assertFalse(backup.apps.getValue("com.example.a").everMatchedInPreview)
+
+        // Older files without the optional field stay valid and import as false.
+        val legacy = backupJson(appsJson = """{"com.example.a":${appJson()}}""")
+        val legacyParsed = SettingsBackup.parse(legacy)
+        assertTrue(legacyParsed is BackupParseResult.Valid)
+        assertFalse((legacyParsed as BackupParseResult.Valid).backup.apps.getValue("com.example.a").allowWeakText)
+
+        // Wrong type is rejected; unknown extra keys are still rejected.
+        assertInvalid(backupJson(appsJson = """{"com.example.a":{"selected":true,"autoClick":false,"everMatchedInPreview":false,"customTexts":[],"allowWeakText":"yes"}}"""))
+        assertInvalid(backupJson(appsJson = """{"com.example.a":{"selected":true,"autoClick":false,"everMatchedInPreview":false,"customTexts":[],"allowWeakText":1}}"""))
+        assertInvalid(backupJson(appsJson = """{"com.example.a":{"selected":true,"autoClick":false,"everMatchedInPreview":false,"customTexts":[],"allowWeakText":false,"extra":true}}"""))
+    }
+
+    @Test
     fun emptyAppsUninstalledPackagesAndTrimmedTextsAreAccepted() {
         val empty = SettingsBackup.toJson(AppSettings(masterEnabled = false, skipToastEnabled = true, apps = emptyMap()))
         val parsedEmpty = SettingsBackup.parse(empty)

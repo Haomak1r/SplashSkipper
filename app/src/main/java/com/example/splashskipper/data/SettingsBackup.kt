@@ -25,7 +25,8 @@ private data class AppBackupDto(
     val selected: Boolean,
     val autoClick: Boolean,
     val everMatchedInPreview: Boolean,
-    val customTexts: List<String>
+    val customTexts: List<String>,
+    val allowWeakText: Boolean = false
 )
 
 /**
@@ -63,7 +64,7 @@ sealed interface BackupParseResult {
  *   "apps": {
  *     "com.example.app": {
  *       "selected": true, "autoClick": false, "everMatchedInPreview": false,
- *       "customTexts": ["免广告"]
+ *       "customTexts": ["免广告"], "allowWeakText": false
  *     }
  *   }
  * }
@@ -97,6 +98,9 @@ object SettingsBackup {
 
     private val TOP_LEVEL_KEYS = setOf("format", "version", "masterEnabled", "skipToastEnabled", "apps")
     private val APP_KEYS = setOf("selected", "autoClick", "everMatchedInPreview", "customTexts")
+    /** Optional since v0.3.1 (older files without it stay valid and import as false). */
+    private const val APP_KEY_ALLOW_WEAK_TEXT = "allowWeakText"
+    private val APP_KEYS_ALLOWED = APP_KEYS + APP_KEY_ALLOW_WEAK_TEXT
 
     fun exportFileName(today: LocalDate = LocalDate.now()): String =
         "$FILE_PREFIX${today.format(FILE_DATE)}.json"
@@ -112,7 +116,8 @@ object SettingsBackup {
                     selected = cfg.selected,
                     autoClick = cfg.autoClick,
                     everMatchedInPreview = cfg.everMatchedInPreview,
-                    customTexts = CustomTextRules.sanitizeStored(cfg.customTexts)
+                    customTexts = CustomTextRules.sanitizeStored(cfg.customTexts),
+                    allowWeakText = cfg.allowWeakText
                 )
             }
         )
@@ -149,7 +154,10 @@ object SettingsBackup {
                 return BackupParseResult.Invalid("invalid package name")
             }
             val appObj = element as? JsonObject ?: return BackupParseResult.Invalid("app entry must be an object")
-            if (appObj.keys != APP_KEYS) return BackupParseResult.Invalid("unexpected or missing app fields")
+            val keys = appObj.keys
+            if (!keys.containsAll(APP_KEYS) || !APP_KEYS_ALLOWED.containsAll(keys)) {
+                return BackupParseResult.Invalid("unexpected or missing app fields")
+            }
             val selected = appObj.boolOrNull("selected") ?: return BackupParseResult.Invalid("selected must be a boolean")
             val autoClick = appObj.boolOrNull("autoClick") ?: return BackupParseResult.Invalid("autoClick must be a boolean")
             // The field must be present with a boolean type, but its value is never restored.
@@ -164,12 +172,19 @@ object SettingsBackup {
                 }
                 validatedTexts += raw.trim()
             }
+            val allowWeakText = if (APP_KEY_ALLOW_WEAK_TEXT in appObj) {
+                appObj.boolOrNull(APP_KEY_ALLOW_WEAK_TEXT)
+                    ?: return BackupParseResult.Invalid("allowWeakText must be a boolean")
+            } else {
+                false
+            }
             apps[packageName] = AppConfig(
                 selected = selected,
                 autoClick = autoClick,
                 // Security: a backup must never restore the weak-rule preview confirmation.
                 everMatchedInPreview = false,
-                customTexts = validatedTexts
+                customTexts = validatedTexts,
+                allowWeakText = allowWeakText
             )
         }
         return BackupParseResult.Valid(

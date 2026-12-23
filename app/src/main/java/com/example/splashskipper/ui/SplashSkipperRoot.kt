@@ -319,6 +319,9 @@ private fun MainScaffold(
         { runCatching { context.startActivity(vm.debugFixtureIntent()) } }
     } else null
 
+    // Set by a WEAK_TEXT_SEEN record's "去设置": switches to the Apps tab and opens that app's
+    // "更多选项" overlay once the list is available.
+    var openOptionsPackage by rememberSaveable { mutableStateOf<String?>(null) }
     val scheme = MaterialTheme.colorScheme
     val navColors = NavigationBarItemDefaults.colors(
         selectedIconColor = scheme.primary,
@@ -396,14 +399,21 @@ private fun MainScaffold(
                         onRemoveCustomText = { pkg, text -> vm.removeAppCustomText(pkg, text) },
                         onSelectAllPreview = { vm.selectAllAppsForPreview() },
                         onDisableAllAutoClick = { vm.disableAllAutoClick() },
-                        onOpenDebugFixture = openFixture
+                        onSetAllowWeakText = { pkg, allow -> vm.setAppAllowWeakText(pkg, allow) },
+                        onOpenDebugFixture = openFixture,
+                        openOptionsPackage = openOptionsPackage,
+                        onOpenOptionsHandled = { openOptionsPackage = null }
                     )
                     MainTab.RECORDS -> RecordsScreen(
                         records = uiState.records,
                         appLabels = appLabels,
                         onClearRecords = { vm.clearRecords() },
                         onGoToApps = { selectTab(MainTab.APPS) },
-                        onExportRecords = { uri -> vm.exportRecordsCsv(uri) }
+                        onExportRecords = { uri -> vm.exportRecordsCsv(uri) },
+                        onOpenWeakTextSettings = { pkg ->
+                            openOptionsPackage = pkg
+                            selectTab(MainTab.APPS)
+                        }
                     )
                     MainTab.SETTINGS -> SettingsScreen(
                         uiState = uiState,
